@@ -37,8 +37,11 @@ if (/^sb_publishable_[A-Za-z0-9_-]{20,}$/.test(publishableKey)) {
 const configPath = path.join(dist, 'js', 'supabase-config.js');
 const config = fs.readFileSync(configPath, 'utf8');
 const placeholder = "'__VYNZO_SUPABASE_PUBLISHABLE_KEY__'";
-if (!config.includes(placeholder)) {
-  throw new Error('Supabase key placeholder was not found in the frontend config.');
+if (config.includes(placeholder)) {
+  fs.writeFileSync(configPath, config.replace(placeholder, JSON.stringify(publishableKey)));
+  console.log('Injected the public Supabase key into the static build.');
+} else if (config.includes(publishableKey)) {
+  console.log('Supabase key is already set in frontend config; skipping placeholder injection.');
+} else {
+  throw new Error('Supabase key placeholder was not found in the frontend config and no matching key is already present.');
 }
-fs.writeFileSync(configPath, config.replace(placeholder, JSON.stringify(publishableKey)));
-console.log('Injected the public Supabase key into the static build.');
