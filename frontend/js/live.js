@@ -1,6 +1,6 @@
 import { apiRequest } from './api.js?v=sb6';
 import { API_ORIGIN } from './config.js?v=sb4';
-import { createRealtimeSocket } from './realtime.js?v=sb15';
+import { createRealtimeSocket } from './realtime.js?v=sb16';
 import { startLiveFrameGuard } from './content-guard.js?v=1';
 import { createCameraFilter } from './live-camera-filter.js?v=7';
 import { openShareDialog, SHARE_BASE_URL } from './share.js?v=5';
@@ -10,6 +10,7 @@ import { createAudioDevices } from './audio-devices.js?v=1';
 import { attachChatComposer } from './chat-composer.js?v=1';
 import { setScreenGuard } from './screen-guard.js';
 import { createCameraSwitcher } from './camera-devices.js';
+import { LIVE_GIFT_CATALOG, pointsToLevelProgress } from './live-gifts.js?v=1';
 try { screen.orientation?.lock?.('portrait').catch(() => {}); } catch { /* unsupported */ }
 
 let stopLiveFrameGuard = null;
@@ -70,6 +71,9 @@ let broadcastStartedAt = 0;
 let missedStreamPolls = 0;
 let liveStreamsRefreshInterval = null;
 let renderedStreamIds = null;
+let liveGiftWallet = { balance: 0, spent: 0, level: 1 };
+let liveGiftRankings = { gifters: [], receivers: [] };
+let latestLiveViewers = [];
 const HD_VIDEO_CONSTRAINTS = { width: { ideal: 1920, min: 640 }, height: { ideal: 1080, min: 360 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' };
 const HD_AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, sampleRate: 48000 };
 const cameraSwitcher = createCameraSwitcher({
@@ -496,6 +500,7 @@ function refreshViewers() {
     const menu = document.getElementById('live-viewers-menu');
     if (!total || !avatars || !menu) return;
     const viewers = res.viewers || [];
+    latestLiveViewers = viewers;
     total.textContent = String(res.total ?? viewers.length);
     avatars.innerHTML = viewers.slice(0, 1)
       .map(v => liveAvatarHtml(v.avatar_url, v.display_name || v.username, 'live-avatar live-avatar-sm'))
@@ -524,6 +529,7 @@ function refreshViewers() {
       empty.textContent = inviteOnly ? 'No viewers available to invite.' : 'No signed-in viewers yet.';
       menu.replaceChildren(empty);
     }
+    updateLiveGiftRecipients(viewers);
   });
 }
 
@@ -721,8 +727,19 @@ function createLiveStage(placeholder, isHost, hostUsername = '', title = '', hos
             <div class="live-chat-input-row" id="live-chat-input-row">
               <button type="button" class="live-chat-emoji-toggle" aria-label="Add emoji" aria-expanded="false" aria-controls="live-chat-emoji-picker">😊</button>
               <textarea class="chat-input" id="live-chat-input" rows="1" placeholder="${placeholder}" aria-label="Write a live chat message" maxlength="500" required></textarea>
+              <button type="button" class="live-chat-gift-toggle" id="live-gift-toggle" aria-expanded="false" aria-controls="live-gift-panel" title="Send a gift">🎁</button>
               <button type="submit" class="btn-live">Send</button>
             </div>
+            <section class="live-gift-panel" id="live-gift-panel" hidden aria-label="Live gifts">
+              <div class="live-gift-wallet" id="live-gift-wallet">Balance: 0 · Lv.1</div>
+              <div class="live-gift-controls">
+                <select id="live-gift-recipient" aria-label="Gift receiver"></select>
+                <select id="live-gift-select" aria-label="Gift choice"></select>
+                <button type="button" class="btn-live live-gift-send" id="live-gift-send">Send gift</button>
+              </div>
+              <div class="live-gift-level" id="live-gift-level"></div>
+              <div class="live-gift-ranking" id="live-gift-ranking"></div>
+            </section>
           </div>
         </form>
       </section>
@@ -841,6 +858,116 @@ function attachLiveChatForm(sessionId) {
       emojiToggle.setAttribute('aria-expanded', 'false');
     });
   });
+
+  attachLiveGiftControls(sessionId);
+}
+
+function attachLiveGiftControls(sessionId) {
+  const toggle = document.getElementById('live-gift-toggle');
+  const panel = document.getElementById('live-gift-panel');
+  const recipientSelect = document.getElementById('live-gift-recipient');
+  const giftSelect = document.getElementById('live-gift-select');
+  const sendButton = document.getElementById('live-gift-send');
+  if (!toggle || !panel || !recipientSelect || !giftSelect || !sendButton) return;
+
+  giftSelect.replaceChildren(...LIVE_GIFT_CATALOG.map(gift => {
+    const option = document.createElement('option');
+    option.value = gift.id;
+    option.textContent = `${gift.name} · ${gift.points}${gift.animated ? ' ✨' : ''}`;
+    return option;
+  }));
+
+  updateLiveGiftRecipients(latestLiveViewers);
+  renderLiveGiftWallet();
+  renderLiveGiftRankings();
+
+  const setOpen = open => {
+    panel.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+
+  toggle.addEventListener('click', () => setOpen(panel.hidden));
+
+  sendButton.addEventListener('click', () => {
+    const receiverSocketId = recipientSelect.value;
+    const giftId = giftSelect.value;
+    if (!receiverSocketId || !giftId) {
+      showLiveError('Select a receiver and gift first.');
+      return;
+    }
+    sendButton.disabled = true;
+    socket.timeout(7000).emit('live_send_gift', {
+      sessionId,
+      receiverSocketId,
+      giftId
+    }, (error, result) => {
+      sendButton.disabled = false;
+      if (error || !result?.ok) {
+        showLiveError(result?.error || 'Unable to send gift right now.');
+        return;
+      }
+      setOpen(false);
+    });
+  });
+}
+
+function updateLiveGiftRecipients(viewers = []) {
+  const recipientSelect = document.getElementById('live-gift-recipient');
+  if (!recipientSelect) return;
+
+  const me = JSON.parse(localStorage.getItem('vynzo_user') || '{}');
+  const existing = recipientSelect.value;
+  const options = [];
+
+  for (const viewer of viewers) {
+    if (!viewer?.socketId) continue;
+    if (socket?.id && viewer.socketId === socket.id) continue;
+    if (me?.id && viewer.id && viewer.id === me.id) continue;
+    options.push(viewer);
+  }
+
+  recipientSelect.replaceChildren(...options.map(viewer => {
+    const option = document.createElement('option');
+    option.value = viewer.socketId;
+    option.textContent = `${viewer.display_name || viewer.username || 'Viewer'}${viewer.platform === 'web' ? ' W' : ''}`;
+    return option;
+  }));
+
+  if (existing && options.some(item => item.socketId === existing)) recipientSelect.value = existing;
+}
+
+function renderLiveGiftWallet() {
+  const wallet = document.getElementById('live-gift-wallet');
+  const level = document.getElementById('live-gift-level');
+  if (!wallet || !level) return;
+  const progress = pointsToLevelProgress(liveGiftWallet.spent || 0);
+  wallet.textContent = `Balance: ${liveGiftWallet.balance || 0} · Lv.${progress.level}`;
+  level.textContent = `Spent: ${progress.points} · Next Lv in ${progress.pointsNeededForNext} points`;
+}
+
+function renderLiveGiftRankings() {
+  const el = document.getElementById('live-gift-ranking');
+  if (!el) return;
+  const topGifter = liveGiftRankings.gifters?.[0];
+  const topReceiver = liveGiftRankings.receivers?.[0];
+  const gifterText = topGifter
+    ? `Top gifter: ${topGifter.gifterName} (${topGifter.points})`
+    : 'Top gifter: —';
+  const receiverText = topReceiver
+    ? `Top receiver: ${topReceiver.receiverName} (${topReceiver.points})`
+    : 'Top receiver: —';
+  el.textContent = `${gifterText} · ${receiverText}`;
+}
+
+function renderLiveGiftMessage(event) {
+  const chatBox = document.getElementById('live-chat-messages');
+  if (!chatBox) return;
+  const row = document.createElement('div');
+  row.className = 'live-chat-message live-chat-system';
+  const sparkle = event.animated ? '✨' : '🎁';
+  row.textContent = `${sparkle} ${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
+  chatBox.appendChild(row);
+  chatBox.scrollTop = chatBox.scrollHeight;
 }
 
 let liveGridResizeObserver = null;
@@ -2095,6 +2222,31 @@ function registerLiveListeners() {
 
   socket.off('live_chat_message');
   socket.on('live_chat_message', renderChatMessage);
+
+  socket.off('live_gift_sent');
+  socket.on('live_gift_sent', (event) => {
+    renderLiveGiftMessage(event);
+  });
+
+  socket.off('live_gift_wallet');
+  socket.on('live_gift_wallet', (wallet) => {
+    liveGiftWallet = {
+      balance: Number(wallet?.balance) || 0,
+      spent: Number(wallet?.spent) || 0,
+      received: Number(wallet?.received) || 0,
+      level: Number(wallet?.level) || 1
+    };
+    renderLiveGiftWallet();
+  });
+
+  socket.off('live_gift_rankings');
+  socket.on('live_gift_rankings', (rankings) => {
+    liveGiftRankings = {
+      gifters: Array.isArray(rankings?.gifters) ? rankings.gifters : [],
+      receivers: Array.isArray(rankings?.receivers) ? rankings.receivers : []
+    };
+    renderLiveGiftRankings();
+  });
 
   socket.off('live_chat_error');
   socket.on('live_chat_error', ({ error }) => showLiveError(error));

@@ -41,9 +41,28 @@ export const blogAutoReviewInterval = startBlogAutoReview(admin)
 const allowedOrigins = new Set([
   'https://www.vynzosocial.com',
   'https://vynzosocial.com',
+  'http://localhost',
+  'http://127.0.0.1',
+  'http://localhost:5500',
+  'http://127.0.0.1:5500',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
   'https://localhost',
+  'https://127.0.0.1',
+  'https://localhost:5500',
+  'https://127.0.0.1:5500',
   'capacitor://localhost'
 ])
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin)
+    if (!['http:', 'https:'].includes(url.protocol)) return false
+    return url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+  } catch {
+    return false
+  }
+}
 
 const allowedMediaTypes = new Set([
   'image/jpeg',
@@ -67,7 +86,7 @@ function corsHeaders(origin: string | null): Record<string, string> {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Vary': 'Origin'
   }
-  if (origin && (allowedOrigins.has(origin))) {
+  if (origin && (allowedOrigins.has(origin) || isLoopbackOrigin(origin))) {
     headers['Access-Control-Allow-Origin'] = origin
   }
   return headers
