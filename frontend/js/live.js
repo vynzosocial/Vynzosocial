@@ -1102,9 +1102,16 @@ function renderLiveGiftMessage(event) {
   const chatBox = document.getElementById('live-chat-messages');
   if (!chatBox) return;
   const row = document.createElement('div');
-  row.className = 'live-chat-message live-chat-system';
-  const sparkle = event.animated ? '✨' : '🎁';
-  row.textContent = `${sparkle} ${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
+  row.className = 'live-chat-message live-chat-system live-gift-message';
+  const icon = document.createElement('span');
+  icon.className = 'live-gift-message-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = getLiveGiftIcon(event.giftId);
+  const message = document.createElement('span');
+  message.className = 'live-gift-message-copy';
+  message.textContent = `${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
+  row.append(icon, message);
+  if (event.animated) row.classList.add('is-animated');
   chatBox.appendChild(row);
   chatBox.scrollTop = chatBox.scrollHeight;
 }

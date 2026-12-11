@@ -1140,6 +1140,32 @@
   font-size: 11px;
 }
 
+.live-gift-message {
+  align-items: center;
+}
+
+.live-gift-message-icon {
+  flex: 0 0 auto;
+  font-size: 1.6em;
+  line-height: 1;
+}
+
+.live-gift-message.is-animated .live-gift-message-icon {
+  animation: live-gift-arrive 650ms cubic-bezier(.2, .8, .2, 1) both;
+}
+
+@keyframes live-gift-arrive {
+  0% { opacity: 0; transform: scale(.3) rotate(-18deg); }
+  70% { opacity: 1; transform: scale(1.25) rotate(8deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-gift-message-icon {
+    animation: none !important;
+  }
+}
+
 .live-gift-ranking {
   margin-top: 6px;
   color: #bfb2d8;
