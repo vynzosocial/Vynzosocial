@@ -214,7 +214,8 @@ html[dir="rtl"] .live-video-grid > * {
   box-shadow: 0 0 8px 2px rgba(255, 46, 77, 0.7);
 }
 
-.live-status-dot.is-on {
+.live-status-dot.is-on,
+.live-status-dot.is-connected {
   background: #22e06b;
   box-shadow: 0 0 8px 2px rgba(34, 224, 107, 0.75);
 }

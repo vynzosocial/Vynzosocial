@@ -106,6 +106,45 @@ test('all realtime consumers share the same module instance', () => {
   assert.equal(new Set(imports.map(item => item.specifier)).size, 1, JSON.stringify(imports));
 });
 
+test('live retries failed realtime connections with a capped backoff', () => {
+  const reconnect = live.slice(
+    live.indexOf('function scheduleLiveSocketReconnect()'),
+    live.indexOf('\nexport async function initLiveStudio()')
+  );
+  const timers = new Map();
+  const delays = [];
+  let nextTimer = 0;
+  let attempts = 0;
+  const context = vm.createContext({
+    liveSocketReconnectTimer: null,
+    liveSocketReconnectAttempt: 0,
+    socket: { connected: false, connect() { attempts++; } },
+    setTimeout(callback, delay) {
+      const id = ++nextTimer;
+      timers.set(id, callback);
+      delays.push(delay);
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  vm.runInContext(reconnect, context);
+
+  context.scheduleLiveSocketReconnect();
+  context.scheduleLiveSocketReconnect();
+  assert.deepEqual(delays, [1000]);
+  for (let index = 0; index < 7; index++) {
+    const [timerId, callback] = timers.entries().next().value;
+    timers.delete(timerId);
+    callback();
+    context.scheduleLiveSocketReconnect();
+  }
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  assert.equal(attempts, 7);
+  context.cancelLiveSocketReconnect();
+  assert.equal(timers.size, 0);
+  assert.equal(context.liveSocketReconnectAttempt, 0);
+});
+
 test('live and notifications connect through one shared realtime hub', async () => {
   const realtime = fs.readFileSync(path.join(root, 'frontend', 'js', 'realtime.js'), 'utf8')
     .replace(/^import .*;\r?\n/gm, '')
