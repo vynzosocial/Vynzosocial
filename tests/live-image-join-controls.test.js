@@ -81,6 +81,7 @@ test('duplicate host approvals complete a request only once', async () => {
   let acknowledgement;
   const context = {
     isGuestRole: () => true, guestOnStage: false, guestRequestPending: false,
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     updateLocalMediaControls() {}, showLiveError: error => { throw new Error(error); },
     setTimeout: () => 1, clearTimeout() {},
     socket: { on: (event, fn) => listeners.set(event, fn), off: event => listeners.delete(event),

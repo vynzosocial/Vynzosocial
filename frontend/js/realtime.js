@@ -406,12 +406,27 @@ export function createRealtimeSocket(options = {}) {
     room.guestRequestId = null;
   };
 
+  const syncGiftStage = activeRoom => {
+    const guestIds = [...new Set([...activeRoom.guests.values()].map(guest => guest.userId).filter(Boolean))];
+    const sync = activeRoom.stageSync.then(async () => {
+      const { error } = await supabase.rpc('sync_live_gift_stage', {
+        p_session_id: activeRoom.sessionId,
+        p_guest_ids: guestIds
+      });
+      if (error) throw new Error(error.message || 'Unable to update gift eligibility.');
+      return 'ok';
+    });
+    activeRoom.stageSync = sync.catch(() => {});
+    return sync;
+  };
+
   const removeStageGuest = async socketId => {
     if (!room) return;
     room.invites.delete(socketId);
     const sends = [];
     if (room.pending.delete(socketId)) sends.push(sendRoom('live_guest_request_cancel', { socketId }));
     if (room.guests.delete(socketId)) {
+      sends.push(syncGiftStage(room));
       sends.push(sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS }));
       sends.push(sendRoom('live_stage_guest_left', { socketId }));
       dispatch('live_stage_guest_left', { socketId });
@@ -518,6 +533,10 @@ export function createRealtimeSocket(options = {}) {
       if (!room.isHost) return;
       if (!from || data.socketId !== from || !room.channel.presenceState()[from]) return;
       const approved = room.guests.get(from);
+      if (room.approvingGuests.has(from)) {
+        sendRoom('live_guest_request_received', { requestId: data.requestId }, from);
+        return;
+      }
       if (approved && typeof data.requestId === 'string' && data.requestId && approved.requestId === data.requestId) {
         sendRoom('live_guest_approved', { info: approved, requestId: data.requestId }, from)
           .then(result => {
@@ -583,7 +602,16 @@ export function createRealtimeSocket(options = {}) {
     }
     if (event === 'live_stage_guest_left') {
       if (from !== hostSocketId()) return;
+      if (room.isHost) return;
+      room.guests.delete(data?.socketId);
       if (data?.socketId === socket.id) stopGuestRequestRetry();
+      dispatch(event, data);
+      return;
+    }
+    if (event === 'live_stage_guest_info') {
+      if (from !== hostSocketId() || !data?.socketId) return;
+      if (room.isHost) return;
+      room.guests.set(data.socketId, data);
       dispatch(event, data);
       return;
     }
@@ -687,7 +715,9 @@ export function createRealtimeSocket(options = {}) {
     if (room.isHost) {
       if (room.style) sendRoom('live_chat_style', room.style, key);
       sendRoom('live_layout', { layout: room.layout, hostSocketId: socket.id, hostPlatform: clientPlatform() }, key);
-      room.guests.forEach(info => sendRoom('live_stage_guest_info', info, key));
+      room.guests.forEach(info => {
+        if (!room.approvingGuests.has(info.socketId)) sendRoom('live_stage_guest_info', info, key);
+      });
       sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS }, key);
       reportViewerCount();
     }
@@ -797,6 +827,8 @@ export function createRealtimeSocket(options = {}) {
       style: null,
       pending: new Map(),
       guests: new Map(),
+      approvingGuests: new Set(),
+      stageSync: Promise.resolve(),
       invites: new Set(),
       announcedViewers: new Set(),
       announcedUsers: new Set(),
@@ -850,7 +882,13 @@ export function createRealtimeSocket(options = {}) {
             if (room !== next || !disconnected || generation !== connectionGeneration) return;
             disconnected = false;
             dispatch('live_room_reconnected', { sessionId });
-            if (isHost) reportViewerCount();
+            if (isHost) {
+              reportViewerCount();
+              syncGiftStage(next).catch(error => {
+                console.error('Unable to restore gift eligibility:', error);
+                dispatch('live_chat_error', { error: 'Unable to restore gift eligibility. Please reconnect.' });
+              });
+            }
             refreshGiftTotals(next).catch(error => {
               console.error('Unable to restore gift totals:', error);
               dispatch('live_chat_error', { error: 'Unable to restore gift totals. Please reconnect.' });
@@ -896,7 +934,21 @@ export function createRealtimeSocket(options = {}) {
     }
 
     if (isHost) {
-      next.heartbeat = setInterval(reportViewerCount, 20000);
+      try {
+        await syncGiftStage(next);
+      } catch (error) {
+        await leaveRoom({ notifyEnded: false });
+        return ack({ ok: false, error: error.message || 'Unable to initialize gift eligibility.' });
+      }
+      if (room !== next) return ack({ ok: false, error: 'Left the livestream.' });
+      next.heartbeat = setInterval(() => {
+        if (room !== next || disconnected) return;
+        reportViewerCount();
+        syncGiftStage(next).catch(error => {
+          console.error('Unable to refresh gift eligibility:', error);
+          dispatch('live_chat_error', { error: 'Unable to refresh gift eligibility. Please reconnect.' });
+        });
+      }, 20000);
       reportViewerCount();
       sendRoom('live_layout', { layout: next.layout, hostSocketId: socket.id, hostPlatform: clientPlatform() });
     }
@@ -1140,7 +1192,7 @@ export function createRealtimeSocket(options = {}) {
     if (result !== 'ok') throw new Error('Unable to notify viewers about the camera state.');
   };
 
-  commands.live_guest_decision = ({ socketId, accept } = {}) => {
+  commands.live_guest_decision = async ({ socketId, accept } = {}) => {
     if (!room || !room.isHost) return;
     const request = room.pending.get(socketId);
     if (!request) return;
@@ -1158,7 +1210,24 @@ export function createRealtimeSocket(options = {}) {
       return;
     }
     const info = { socketId, userId: request.userId, name: request.name, avatar_url: request.avatar_url || null, platform: request.platform, requestId: request.requestId };
-    room.guests.set(socketId, info);
+    const activeRoom = room;
+    activeRoom.guests.set(socketId, info);
+    activeRoom.approvingGuests.add(socketId);
+    try {
+      await syncGiftStage(activeRoom);
+    } catch (error) {
+      activeRoom.guests.delete(socketId);
+      console.error('Unable to update gift eligibility for the stage guest:', error);
+      syncGiftStage(activeRoom).catch(syncError => {
+        console.error('Unable to clear gift eligibility after a failed approval:', syncError);
+      });
+      dispatch('live_chat_error', { error: 'Unable to add this guest to the stage. Please try again.' });
+      if (room === activeRoom) sendRoom('live_guest_denied', { reason: 'Unable to join the stage. Please try again.' }, socketId);
+      return;
+    } finally {
+      activeRoom.approvingGuests.delete(socketId);
+    }
+    if (room !== activeRoom || !activeRoom.guests.has(socketId)) return;
     sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS });
     sendRoom('live_guest_approved', { info, requestId: request.requestId }, socketId)
       .then(result => {

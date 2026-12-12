@@ -29,7 +29,7 @@ function chatElement() {
   };
 }
 
-async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, completeHandoff = true, existingMembers = {}, guestSocketId = 'guest', giftRpc, giftBroadcast } = {}) {
+async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, completeHandoff = true, existingMembers = {}, guestSocketId = 'guest', giftRpc, giftBroadcast, stageSync } = {}) {
   const sent = [];
   const channels = new Map();
   const removedChannels = [];
@@ -48,6 +48,7 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
     rpc: async (name, args) => {
       if (name === 'live_gift_wallet') return { data: { balance: 200, spent: 0, received: 0 }, error: null };
       if (name === 'live_gift_totals') return { data: [], error: null };
+      if (name === 'sync_live_gift_stage') return stageSync ? stageSync(args) : { error: null };
       if (name === 'send_live_gift' && giftRpc) return giftRpc(args);
       throw new Error(`Unexpected RPC: ${name}`);
     },
@@ -104,6 +105,55 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
 function emit(socket, event, data) {
   return new Promise(resolve => socket.emit(event, data, resolve));
 }
+
+test('stage gift eligibility is synchronized before approval and cleared on departure', async () => {
+  const updates = [];
+  let release;
+  const host = await setup(true, {
+    stageSync: args => {
+      updates.push([...args.p_guest_ids]);
+      if (args.p_guest_ids.length) return new Promise(resolve => { release = resolve; });
+      return { error: null };
+    }
+  });
+  host.channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } });
+  host.socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.sent.some(item => item.payload.event === 'live_guest_approved'), false);
+  release({ error: null });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(host.sent.some(item => item.payload.event === 'live_guest_approved'));
+  host.channel.signal({ event: 'cmd_guest_leave', from: 'guest', to: 'host', data: { socketId: 'guest' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(updates, [[], ['guest-user'], []]);
+});
+
+test('failed eligibility synchronization does not approve a stage guest', async () => {
+  const host = await setup(true, {
+    stageSync: args => args.p_guest_ids.length ? { error: { message: 'Stage unavailable' } } : { error: null }
+  });
+  const errors = [];
+  host.socket.on('live_chat_error', message => errors.push(message.error));
+  host.channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } });
+  host.socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.sent.some(item => item.payload.event === 'live_guest_approved'), false);
+  assert.ok(host.sent.some(item => item.payload.event === 'live_guest_denied'));
+  assert.match(errors[0], /Unable to add this guest/);
+});
+
+test('delayed host stage broadcasts cannot restore a guest after removal', async () => {
+  const updates = [];
+  const host = await setup(true, { stageSync: args => { updates.push([...args.p_guest_ids]); return { error: null }; } });
+  host.channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } });
+  host.socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
+  host.channel.signal({ event: 'cmd_guest_leave', from: 'guest', to: 'host', data: { socketId: 'guest' } });
+  await new Promise(resolve => setImmediate(resolve));
+  host.channel.signal({ event: 'live_stage_guest_info', from: 'host', data: { socketId: 'guest', userId: 'guest-user' } });
+  assert.equal((await emit(host.socket, 'live_invite_guest', { socketId: 'guest' })).ok, true);
+  assert.deepEqual(updates.at(-1), []);
+});
 
 test('uncertain gift sends retry with the same request ID', async () => {
   const requests = [];
@@ -199,6 +249,7 @@ test('a returning guest retries a request that reaches the host before presence 
   let nextTimer = 0;
   Object.assign(guest.context, {
     socket: guest.socket, isGuestRole: () => true, guestOnStage: false, guestRequestPending: false,
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     updateLocalMediaControls() {}, showLiveError: error => { throw new Error(error); },
     myStageInfo: null, stageGuestIds: new Set(), showStageGuestTile() {},
     setTimeout: () => ++nextTimer, clearTimeout() {},
@@ -409,6 +460,7 @@ test('host invitation requires a present viewer and acceptance before stage appr
   assert.ok(sent.some(item => item.payload.event === 'live_host_invite' && item.payload.to === 'guest'));
   assert.equal(sent.some(item => item.payload.event === 'live_guest_approved'), false);
   channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest', acceptInvite: true } });
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(sent.some(item => item.payload.event === 'live_guest_approved' && item.payload.to === 'guest'));
 });
 
@@ -484,6 +536,7 @@ test('one account cannot join the live stage from multiple devices', async () =>
     && /another device/.test(item.payload.data.reason)));
 
   socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
   channel.signal({
     event: 'cmd_guest_request',
     from: 'guest-device-2',
@@ -564,6 +617,7 @@ test('website platform follows live presence into viewer list, chat and stage re
   channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } });
   assert.equal(requests[0].platform, 'web');
   socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.find(item => item.payload.event === 'live_stage_guest_info').payload.data.platform, 'web');
 });
 
@@ -594,6 +648,7 @@ test('a guest can leave the stage, keep chatting and request host approval again
   const request = { event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } };
   channel.signal(request);
   socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
   channel.signal({ event: 'cmd_guest_leave', from: 'guest', to: 'host', data: { socketId: 'guest' } });
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(sent.some(packet => packet.payload.event === 'live_guest_count' && packet.payload.data.count === 0));
@@ -604,6 +659,7 @@ test('a guest can leave the stage, keep chatting and request host approval again
   assert.equal(requests.length, 2);
   assert.equal(sent.filter(packet => packet.payload.event === 'live_guest_approved').length, approvals, 'returning guests still need host approval');
   socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.filter(packet => packet.payload.event === 'live_guest_approved').length, approvals + 1);
 });
 
@@ -805,6 +861,7 @@ test('host can click a viewer arrival and invite that viewer, who must accept', 
   assert.ok(sent.some(item => item.payload.event === 'live_host_invite' && item.payload.to === 'guest'));
   assert.equal(sent.some(item => item.payload.event === 'live_guest_approved'), false);
   channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest', acceptInvite: true } });
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(sent.some(item => item.payload.event === 'live_guest_approved' && item.payload.to === 'guest'));
 });
 

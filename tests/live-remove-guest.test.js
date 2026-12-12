@@ -23,6 +23,7 @@ test('Leave stage stops outgoing media but preserves the live room, chat and inc
     offButton: { addEventListener(_event, fn) { click = fn; } },
     socket: { connected: true, emit: (...args) => events.push(args) },
     isGuestRole: () => true, guestOnStage: true, guestStageGeneration: 0, hostMicrophoneGeneration: 0,
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     activeRoomSessionId: room, selectedLiveSessionId: room,
     cameraStream: { getTracks: () => tracks }, localVideoTrack: tracks[0], localAudioTrack: tracks[1], guestMuted: true,
     stopCameraFilter() {}, stopImageSource() {}, updateLocalMediaControls() {},
@@ -63,6 +64,7 @@ test('host removal stops guest media immediately without leaving the room', asyn
   const context = {
     socket: { id: 'guest', off: event => listeners.delete(event), on: (event, fn) => listeners.set(event, fn), emit: event => events.push(event) },
     isGuestRole: () => true, guestOnStage: true, guestStageGeneration: 0, hostMicrophoneGeneration: 0,
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     stageGuestIds: new Set(['guest']), myStageInfo: {},
     cameraStream: { getTracks: () => tracks }, localVideoTrack: tracks[0], localAudioTrack: tracks[0], guestMuted: true,
     stopCameraFilter() {}, stopImageSource() {}, publishLocalMedia: () => published,
@@ -212,6 +214,7 @@ test('stage removal clears cached guest information and removes the stage tile',
   const context = {
     socket: { id: 'viewer', off: event => listeners.delete(event), on: (event, fn) => listeners.set(event, fn) },
     hostGuestMuted: { guest: {} }, stageGuestIds: new Set(['guest']),
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     tileInfoCache: { guest: { name: 'Guest' } }, renderHostGuests() {},
     document: { querySelectorAll: () => [{ dataset: { peerId: 'guest', stageGuest: '1' } }] },
     removeVideoTile: id => removed.push(id)
@@ -229,6 +232,7 @@ test('stage departure stops the removed guest even if the targeted notification 
   const context = {
     socket: { id: 'guest', off: event => listeners.delete(event), on: (event, fn) => listeners.set(event, fn), emit: event => events.push(event) },
     isGuestRole: () => true, guestOnStage: true, guestStageGeneration: 0, hostMicrophoneGeneration: 0,
+    latestLiveViewers: [], updateLiveGiftRecipients() {},
     hostGuestMuted: {}, stageGuestIds: new Set(['guest']), tileInfoCache: {}, myStageInfo: {},
     cameraStream: { getTracks: () => [track] }, localVideoTrack: null, localAudioTrack: track, guestMuted: false,
     stopCameraFilter() {}, stopImageSource() {}, publishLocalMedia: () => Promise.resolve(),
@@ -264,6 +268,7 @@ test('media renegotiation cannot restore a removed guest from stale tile informa
   const context = {
     document, tileInfoCache: { guest: { name: 'Guest' } },
     liveHostSocketId: 'host', liveHostInfo: null, remoteImagePeers: new Set(),
+    renderLiveGiftTotals() {},
     canShowTile: id => id === 'host' || stageGuestIds.has(id),
     setTileVisible(frame, visible) { frame.hidden = !visible; },
     showStageGuestTile(id) { shown.push(id); }

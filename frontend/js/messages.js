@@ -1,7 +1,7 @@
 import { apiRequest, apiBlobRequest } from './api.js?v=view-once-lifecycle1';
 import { API_ORIGIN } from './config.js?v=sb4';
 import { supabase } from './supabase-client.js';
-import { createRealtimeSocket } from './realtime.js?v=sb21';
+import { createRealtimeSocket } from './realtime.js?v=sb22';
 import { attachEmojiPicker } from './emoji-picker.js?v=multiline1';
 import { attachChatComposer } from './chat-composer.js?v=1';
 import { initCalls, startCall } from './calls.js?v=audio4';

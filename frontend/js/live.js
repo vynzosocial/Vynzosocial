@@ -1,6 +1,6 @@
 import { apiRequest } from './api.js?v=sb6';
 import { API_ORIGIN } from './config.js?v=sb4';
-import { createRealtimeSocket } from './realtime.js?v=sb21';
+import { createRealtimeSocket } from './realtime.js?v=sb22';
 import { startLiveFrameGuard } from './content-guard.js?v=1';
 import { createCameraFilter } from './live-camera-filter.js?v=7';
 import { openShareDialog, SHARE_BASE_URL } from './share.js?v=5';
@@ -530,6 +530,7 @@ async function showProfile(userId) {
 
 function applyLiveLayout(layout, hostSocketId, hostPlatform) {
   if (hostSocketId !== undefined) liveHostSocketId = hostSocketId;
+  updateLiveGiftRecipients(latestLiveViewers);
   if (liveHostInfo && (hostPlatform === 'web' || hostPlatform === 'app')) liveHostInfo.platform = hostPlatform;
   const grid = document.getElementById('live-video-grid');
   if (grid && ['full', 'two', 'four', 'six', 'host-left', 'top-two', 'host-overlay'].includes(layout)) grid.dataset.choice = layout;
@@ -736,6 +737,24 @@ function getLiveGiftIcon(giftId) {
   return LIVE_GIFT_ICONS[giftId] || '🎁';
 }
 
+let liveRocketAnimationSequence = 0;
+
+function renderLiveGiftIcon(container, giftId, animated = false) {
+  if (giftId !== 'rocket') {
+    container.textContent = getLiveGiftIcon(giftId);
+    return null;
+  }
+  const image = document.createElement('img');
+  image.className = 'live-gift-art';
+  image.alt = '';
+  // A unique fragment restarts the cached animation for each gift.
+  image.src = animated
+    ? `../assets/gifts/rocket.webp#${++liveRocketAnimationSequence}`
+    : '../assets/gifts/rocket.png';
+  container.appendChild(image);
+  return image;
+}
+
 function normalizeLiveLevel(level) {
   if (!Number.isFinite(level)) return null;
   const parsed = Math.floor(level);
@@ -843,7 +862,12 @@ function createLiveStage(placeholder, isHost, hostUsername = '', title = '', hos
               <button type="submit" class="btn-live">Send</button>
             </div>
             <section class="live-gift-panel" id="live-gift-panel" hidden aria-label="Live gifts">
+              <div class="live-gift-panel-header">
+                <strong>Choose a gift</strong>
+                <button type="button" class="live-gift-close" id="live-gift-close" aria-label="Close gifts">×</button>
+              </div>
               <div class="live-gift-wallet" id="live-gift-wallet">Balance: 0 · Lv.1</div>
+              <div class="live-gift-eligibility" id="live-gift-eligibility" aria-live="polite"></div>
               <div class="live-gift-controls">
                 <select id="live-gift-recipient" aria-label="Gift receiver"></select>
                 <button type="button" class="btn-live live-gift-send" id="live-gift-send">Send gift</button>
@@ -979,11 +1003,12 @@ function attachLiveChatForm(sessionId) {
 function attachLiveGiftControls(sessionId) {
   const toggle = document.getElementById('live-gift-toggle');
   const panel = document.getElementById('live-gift-panel');
+  const closeButton = document.getElementById('live-gift-close');
   const recipientSelect = document.getElementById('live-gift-recipient');
   const giftGrid = document.getElementById('live-gift-grid');
   const selectedGift = document.getElementById('live-gift-selected');
   const sendButton = document.getElementById('live-gift-send');
-  if (!toggle || !panel || !recipientSelect || !giftGrid || !selectedGift || !sendButton) return;
+  if (!toggle || !panel || !closeButton || !recipientSelect || !giftGrid || !selectedGift || !sendButton) return;
 
   const updateSelectedGift = giftId => {
     const gift = LIVE_GIFT_CATALOG.find(item => item.id === giftId) || LIVE_GIFT_CATALOG[0] || null;
@@ -994,7 +1019,7 @@ function attachLiveGiftControls(sessionId) {
       button.classList.toggle('is-selected', active);
       button.setAttribute('aria-selected', String(active));
     });
-    selectedGift.textContent = `Selected: ${gift.name} · ${gift.points}${gift.animated ? ' ✨' : ''}`;
+    selectedGift.textContent = `Selected: ${gift.name} · ${gift.points} ${gift.points === 1 ? 'point' : 'points'}${gift.animated ? ' ✨' : ''}`;
   };
 
   giftGrid.replaceChildren(...LIVE_GIFT_CATALOG.map(gift => {
@@ -1003,7 +1028,9 @@ function attachLiveGiftControls(sessionId) {
     button.className = 'live-gift-item';
     button.dataset.giftId = gift.id;
     button.setAttribute('role', 'option');
-    button.innerHTML = `<span class="live-gift-icon" aria-hidden="true">${getLiveGiftIcon(gift.id)}</span><span class="live-gift-name">${escapeHtml(gift.name)}</span><span class="live-gift-points">${gift.points}${gift.animated ? ' ✨' : ''}</span>`;
+    button.setAttribute('aria-label', `${gift.name}, ${gift.points} ${gift.points === 1 ? 'point' : 'points'}${gift.animated ? ', animated' : ''}`);
+    button.innerHTML = `<span class="live-gift-icon" aria-hidden="true"></span><span class="live-gift-name">${escapeHtml(gift.name)}</span><span class="live-gift-points">${gift.points} ${gift.points === 1 ? 'point' : 'points'}${gift.animated ? ' ✨' : ''}</span>`;
+    renderLiveGiftIcon(button.querySelector('.live-gift-icon'), gift.id);
     button.addEventListener('click', () => updateSelectedGift(gift.id));
     return button;
   }));
@@ -1013,12 +1040,21 @@ function attachLiveGiftControls(sessionId) {
   renderLiveGiftWallet();
   renderLiveGiftRankings();
 
-  const setOpen = open => {
+  const setOpen = (open, restoreFocus = true) => {
     panel.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
+    if (open) closeButton.focus();
+    else if (restoreFocus) toggle.focus();
   };
 
   toggle.addEventListener('click', () => setOpen(panel.hidden));
+  closeButton.addEventListener('click', () => setOpen(false));
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setOpen(false);
+    }
+  });
 
   sendButton.addEventListener('click', () => {
     const receiverSocketId = recipientSelect.value;
@@ -1028,6 +1064,7 @@ function attachLiveGiftControls(sessionId) {
       return;
     }
     sendButton.disabled = true;
+    sendButton.dataset.sending = 'true';
     const timer = setTimeout(() => {
       showLiveError('Gift delivery is taking longer than expected. Please wait or reload before retrying.');
     }, 30000);
@@ -1037,12 +1074,13 @@ function attachLiveGiftControls(sessionId) {
       giftId
     }, result => {
       clearTimeout(timer);
-      sendButton.disabled = false;
+      delete sendButton.dataset.sending;
+      updateLiveGiftRecipients(latestLiveViewers);
       if (!result?.ok) {
         showLiveError(result?.error || 'Gift delivery could not be confirmed. Retry the same gift.');
         return;
       }
-      setOpen(false);
+      setOpen(false, !panel.hidden);
     });
   });
 }
@@ -1051,12 +1089,17 @@ function updateLiveGiftRecipients(viewers = []) {
   const recipientSelect = document.getElementById('live-gift-recipient');
   if (!recipientSelect) return;
 
+  const sendButton = document.getElementById('live-gift-send');
+  const eligibility = document.getElementById('live-gift-eligibility');
+  const canSend = !isGuestRole() || guestOnStage;
+  if (eligibility) eligibility.textContent = canSend ? 'Gifts can be sent to people on stage.' : 'Join the stage to send gifts.';
   const me = JSON.parse(localStorage.getItem('vynzo_user') || '{}');
   const existing = recipientSelect.value;
   const options = [];
 
   for (const viewer of viewers) {
     if (!viewer?.socketId) continue;
+    if (viewer.socketId !== liveHostSocketId && !stageGuestIds.has(viewer.socketId)) continue;
     if (socket?.id && viewer.socketId === socket.id) continue;
     if (me?.id && viewer.id && viewer.id === me.id) continue;
     options.push(viewer);
@@ -1074,13 +1117,15 @@ function updateLiveGiftRecipients(viewers = []) {
   if (!options.length) {
     const empty = document.createElement('option');
     empty.value = '';
-    empty.textContent = 'No eligible viewers';
+    empty.textContent = 'No other people on stage';
     recipientSelect.replaceChildren(empty);
     recipientSelect.disabled = true;
+    if (sendButton) sendButton.disabled = true;
     return;
   }
 
   recipientSelect.disabled = false;
+  if (sendButton) sendButton.disabled = !canSend || sendButton.dataset.sending === 'true';
   if (existing && options.some(item => item.socketId === existing)) recipientSelect.value = existing;
 }
 
@@ -1140,7 +1185,7 @@ function renderLiveGiftMessage(event) {
   const icon = document.createElement('span');
   icon.className = 'live-gift-message-icon';
   icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getLiveGiftIcon(event.giftId);
+  renderLiveGiftIcon(icon, event.giftId);
   const message = document.createElement('span');
   message.className = 'live-gift-message-copy';
   message.textContent = `${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
@@ -1151,21 +1196,48 @@ function renderLiveGiftMessage(event) {
 }
 
 function showLiveGiftCelebration(event) {
-  if (!event.animated || event.points <= 100) return;
+  const isRocket = event.giftId === 'rocket' && event.points === 100;
+  if (!isRocket && (!event.animated || event.points <= 100)) return;
   const container = document.getElementById('live-gift-celebrations');
   if (!container) return;
   const celebration = document.createElement('div');
   celebration.className = 'live-gift-celebration';
+  if (isRocket) celebration.classList.add('is-rocket');
   const icon = document.createElement('span');
   icon.className = 'live-gift-celebration-icon';
   icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getLiveGiftIcon(event.giftId);
+  const reducedMotion = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const image = renderLiveGiftIcon(icon, event.giftId, isRocket && !reducedMotion);
   const description = document.createElement('span');
   description.className = 'live-gift-celebration-copy';
   description.textContent = `${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
   celebration.append(icon, description);
-  container.appendChild(celebration);
-  setTimeout(() => celebration.remove(), 3500);
+  const show = () => {
+    container.appendChild(celebration);
+    setTimeout(() => celebration.remove(), 3500);
+  };
+  if (isRocket && image) {
+    const timeout = setTimeout(() => {
+      console.error('The rocket gift image did not load.');
+      image.onload = null;
+      image.onerror = null;
+      icon.textContent = getLiveGiftIcon(event.giftId);
+      show();
+    }, 15000);
+    image.onload = () => {
+      clearTimeout(timeout);
+      show();
+    };
+    image.onerror = () => {
+      clearTimeout(timeout);
+      console.error('Unable to load the rocket gift image.');
+      icon.textContent = getLiveGiftIcon(event.giftId);
+      show();
+    };
+  } else {
+    show();
+  }
 }
 
 let liveGridResizeObserver = null;
@@ -1653,6 +1725,7 @@ function requestGuestSlot(acceptInvite = false) {
       guestRequestPending = false;
       if (approved) {
         guestOnStage = true;
+        updateLiveGiftRecipients(latestLiveViewers);
         updateLocalMediaControls('');
       }
       else {
@@ -1699,6 +1772,7 @@ async function stopLocalMedia(notifyHost = true) {
   guestStageGeneration++;
   if (guestOnStage) {
     guestOnStage = false;
+    updateLiveGiftRecipients(latestLiveViewers);
     if (socket && notifyHost) socket.emit('live_guest_leave');
   }
   stopCameraFilter();
@@ -2514,6 +2588,7 @@ function registerLiveListeners() {
     if (!isGuestRole()) return;
     myStageInfo = null;
     stageGuestIds.delete(socket.id);
+    updateLiveGiftRecipients(latestLiveViewers);
     stopLocalMedia(false).catch(error => {
       console.error('Unable to stop media after stage removal:', error);
       showLiveError('You were removed from the stage, but media could not be updated. Rejoin the live.');
@@ -2525,6 +2600,7 @@ function registerLiveListeners() {
     delete hostGuestMuted[socketId];
     renderHostGuests();
     stageGuestIds.delete(socketId);
+    updateLiveGiftRecipients(latestLiveViewers);
     delete tileInfoCache[socketId];
     if (socketId === socket.id) {
       myStageInfo = null;
@@ -2577,6 +2653,7 @@ function registerLiveListeners() {
   socket.off('live_stage_guest_info');
   socket.on('live_stage_guest_info', info => {
     stageGuestIds.add(info.socketId);
+    updateLiveGiftRecipients(latestLiveViewers);
     if (info.socketId === socket.id) {
       myStageInfo = info;
       showStageGuestTile('self', info, true);

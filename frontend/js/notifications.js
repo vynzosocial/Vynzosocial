@@ -1,5 +1,5 @@
 ﻿import { apiRequest } from './api.js?v=sb6';
-import { createRealtimeSocket } from './realtime.js?v=sb21';
+import { createRealtimeSocket } from './realtime.js?v=sb22';
 import { initCalls } from './calls.js?v=audio4';
 import { enableNativePush, hasNativePush } from './native-push.mjs';
 import { initInboxCount } from './inbox-count.js?v=sb21';

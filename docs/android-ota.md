@@ -50,7 +50,16 @@ were installed. Web updates alone cannot change or reliably infer the installed
 APK version.
 
 Only web assets can be updated this way. Android code, permissions, plugins,
-and signing-key changes require a new Android binary. On Android releases
+and signing-key changes require a new Android binary. The iOS app bundles web
+assets through the Codemagic workflow and requires a separate signed app release;
+the Android OTA endpoint does not update installed iOS apps.
+
+Stage-only live gifts require the `live_gift_stage_eligibility` database migration.
+Apply it when no livestreams are active, then publish the website and signed OTA
+together. Hosts must load the updated website or activate the Android update
+before starting a stream so guest gift eligibility is synchronized.
+
+On Android releases
 without the native notification plugin, the home button offers the signed
 version 1.3 APK; the user must approve its installation. This compatibility
 check is specific to version 1.3, not general APK version detection. Ensure web updates

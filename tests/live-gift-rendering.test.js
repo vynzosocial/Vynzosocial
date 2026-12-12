@@ -63,6 +63,17 @@ test('gift chat message shows the actual rose received', () => {
   assert.equal(row.className, 'live-chat-message live-chat-system live-gift-message');
 });
 
+test('rocket gift chat uses the transparent rocket artwork', () => {
+  const row = renderGift({
+    giftId: 'rocket', giftName: 'Rocket', points: 100,
+    senderName: 'Ava', receiverName: 'Sam', animated: false
+  });
+  const image = row.children[0].children[0];
+  assert.equal(image.src, '../assets/gifts/rocket.png');
+  assert.equal(image.alt, '');
+  assert.equal(row.children[1].textContent, 'Ava sent Rocket (100) to Sam');
+});
+
 test('high-value gifts show their matching icon with the arrival animation', () => {
   const row = renderGift({
     giftId: 'dragon',
@@ -77,13 +88,132 @@ test('high-value gifts show their matching icon with the arrival animation', () 
   assert.equal(row.classList.contains('is-animated'), true);
 });
 
-test('only gifts worth more than 100 points are animated', () => {
+test('gift catalog marks only gifts worth more than 100 points as animated', () => {
   const gifts = fs.readFileSync(path.join(__dirname, '../frontend/js/live-gifts.js'), 'utf8')
     .replace(/^export /gm, '');
   const context = vm.createContext({});
   vm.runInContext(`${gifts}\nthis.getGift = getLiveGiftById;`, context);
   assert.equal(context.getGift('camera').animated, false);
   assert.equal(context.getGift('treasure-box').animated, true);
+});
+
+test('gift picker opens, selects and sends a gift, and can be closed', () => {
+  const elements = {};
+  const events = {};
+  let focused = '';
+  const makeControl = id => ({
+    id,
+    hidden: id === 'live-gift-panel',
+    dataset: {},
+    attributes: {},
+    classList: { toggle() {} },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, callback) { events[`${id}:${name}`] = callback; },
+    focus() { focused = id; },
+    replaceChildren(...children) { this.children = children; },
+    querySelectorAll() { return this.children; },
+    querySelector() { return makeControl('gift-icon'); }
+  });
+  for (const id of ['live-gift-toggle', 'live-gift-panel', 'live-gift-close', 'live-gift-recipient',
+    'live-gift-grid', 'live-gift-selected', 'live-gift-send']) {
+    elements[id] = makeControl(id);
+  }
+  let emitted;
+  let giftCount = 0;
+  const controls = source.slice(source.indexOf('function attachLiveGiftControls('), source.indexOf('\nfunction updateLiveGiftRecipients('));
+  const context = vm.createContext({
+    document: {
+      getElementById: id => elements[id],
+      createElement: () => makeControl(`gift-item-${giftCount++}`)
+    },
+    LIVE_GIFT_CATALOG: [
+      { id: 'rose', name: 'Rose', points: 1, animated: false },
+      { id: 'dragon', name: 'Dragon', points: 2000, animated: true }
+    ],
+    selectedLiveGiftId: 'rose',
+    latestLiveViewers: [],
+    renderLiveGiftIcon() {},
+    escapeHtml: value => value,
+    updateLiveGiftRecipients() {},
+    renderLiveGiftWallet() {},
+    renderLiveGiftRankings() {},
+    socket: { emit(event, data, callback) { emitted = { event, data }; callback({ ok: true }); } },
+    setTimeout: () => 1,
+    clearTimeout() {},
+    showLiveError(message) { throw new Error(message); }
+  });
+  vm.runInContext(controls, context);
+  context.attachLiveGiftControls('room');
+  const panel = elements['live-gift-panel'];
+  const toggle = elements['live-gift-toggle'];
+  const gifts = elements['live-gift-grid'].children;
+
+  events['live-gift-toggle:click']();
+  assert.equal(panel.hidden, false);
+  assert.equal(toggle.attributes['aria-expanded'], 'true');
+  assert.equal(focused, 'live-gift-close');
+  assert.equal(gifts[0].attributes['aria-label'], 'Rose, 1 point');
+  assert.equal(gifts[1].attributes['aria-label'], 'Dragon, 2000 points, animated');
+  events['gift-item-1:click']();
+  assert.equal(elements['live-gift-selected'].textContent, 'Selected: Dragon · 2000 points ✨');
+  assert.equal(gifts[0].attributes['aria-selected'], 'false');
+  assert.equal(gifts[1].attributes['aria-selected'], 'true');
+
+  elements['live-gift-recipient'].value = 'viewer';
+  events['live-gift-send:click']();
+  assert.equal(emitted.event, 'live_send_gift');
+  assert.equal(emitted.data.giftId, 'dragon');
+  assert.equal(emitted.data.receiverSocketId, 'viewer');
+  assert.equal(panel.hidden, true);
+  assert.equal(focused, 'live-gift-toggle');
+
+  events['live-gift-toggle:click']();
+  events['live-gift-close:click']();
+  assert.equal(panel.hidden, true);
+  events['live-gift-toggle:click']();
+  let prevented = false;
+  events['live-gift-panel:keydown']({ key: 'Escape', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(panel.hidden, true);
+  assert.equal(toggle.attributes['aria-expanded'], 'false');
+  assert.equal(focused, 'live-gift-toggle');
+});
+
+test('gift recipients are limited to the host and guests on stage', () => {
+  const select = {
+    value: '', disabled: false,
+    replaceChildren(...options) { this.children = options; this.value = options[0]?.value || ''; }
+  };
+  const send = { disabled: false, dataset: {} };
+  const notice = {};
+  const controls = source.slice(source.indexOf('function updateLiveGiftRecipients('), source.indexOf('\nfunction renderLiveGiftWallet('));
+  const context = vm.createContext({
+    document: {
+      getElementById: id => ({ 'live-gift-recipient': select, 'live-gift-send': send, 'live-gift-eligibility': notice })[id],
+      createElement: () => ({})
+    },
+    localStorage: { getItem: () => JSON.stringify({ id: 'guest-user' }) },
+    socket: { id: 'guest' }, liveHostSocketId: 'host',
+    stageGuestIds: new Set(['guest', 'stage-guest']), guestOnStage: false,
+    isGuestRole: () => true, normalizeLiveLevel: () => 0
+  });
+  vm.runInContext(controls, context);
+  const viewers = [
+    { socketId: 'host', id: 'host-user', username: 'Host' },
+    { socketId: 'guest', id: 'guest-user', username: 'Me' },
+    { socketId: 'stage-guest', id: 'stage-user', username: 'Stage' },
+    { socketId: 'viewer', id: 'viewer-user', username: 'Viewer' }
+  ];
+  context.updateLiveGiftRecipients(viewers);
+  assert.deepEqual(select.children.map(item => item.value), ['host', 'stage-guest']);
+  assert.equal(send.disabled, true);
+  assert.match(notice.textContent, /Join the stage/);
+  context.guestOnStage = true;
+  context.updateLiveGiftRecipients(viewers);
+  assert.equal(send.disabled, false);
+  context.stageGuestIds.delete('stage-guest');
+  context.updateLiveGiftRecipients(viewers);
+  assert.deepEqual(select.children.map(item => item.value), ['host']);
 });
 
 test('high-value gifts appear over video and disappear after the celebration', () => {
@@ -114,6 +244,73 @@ test('high-value gifts appear over video and disappear after the celebration', (
   assert.equal(timers[0].delay, 3500);
   timers[0].callback();
   assert.equal(container.children.length, 0);
+});
+
+test('the 100-point rocket plays its transparent launch when received', () => {
+  const container = createElement('div');
+  const images = [];
+  const timers = new Map();
+  let nextTimer = 0;
+  const icons = source.slice(source.indexOf('const LIVE_GIFT_ICONS'), source.indexOf('\nfunction normalizeLiveLevel'));
+  const celebration = source.slice(source.indexOf('function showLiveGiftCelebration('), source.indexOf('\nlet liveGridResizeObserver'));
+  const context = vm.createContext({
+    document: {
+      getElementById: () => container,
+      createElement(tagName) {
+        const element = createElement(tagName);
+        element.remove = () => { container.children.splice(container.children.indexOf(element), 1); };
+        if (tagName === 'img') images.push(element);
+        return element;
+      }
+    },
+    window: { matchMedia: () => ({ matches: false }) },
+    console,
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  vm.runInContext(`${icons}\n${celebration}`, context);
+  context.showLiveGiftCelebration({
+    giftId: 'rocket', giftName: 'Rocket', points: 100,
+    senderName: 'Ava', receiverName: 'Sam', animated: false
+  });
+  assert.equal(images[0].src, '../assets/gifts/rocket.webp#1');
+  assert.equal(container.children.length, 0, 'animation waits for the image to load');
+  images[0].onload();
+  assert.equal(container.children.length, 1);
+  assert.equal(container.children[0].classList.contains('is-rocket'), true);
+  const timer = [...timers.values()][0];
+  assert.equal(timer.delay, 3500);
+  timer.callback();
+  assert.equal(container.children.length, 0);
+
+  context.showLiveGiftCelebration({
+    giftId: 'rocket', giftName: 'Rocket', points: 100,
+    senderName: 'Ava', receiverName: 'Sam', animated: false
+  });
+  assert.equal(images[1].src, '../assets/gifts/rocket.webp#2');
+  images[1].onload();
+  container.children[0].remove();
+
+  context.window.matchMedia = () => ({ matches: true });
+  context.showLiveGiftCelebration({
+    giftId: 'rocket', giftName: 'Rocket', points: 100,
+    senderName: 'Ava', receiverName: 'Sam', animated: false
+  });
+  assert.equal(images[2].src, '../assets/gifts/rocket.png');
+  images[2].onload();
+  assert.equal(container.children.length, 1);
+  container.children[0].remove();
+
+  const errors = [];
+  context.console = { error: message => errors.push(message) };
+  context.window.matchMedia = () => ({ matches: false });
+  context.showLiveGiftCelebration({
+    giftId: 'rocket', giftName: 'Rocket', points: 100,
+    senderName: 'Ava', receiverName: 'Sam', animated: false
+  });
+  images[3].onerror();
+  assert.equal(container.children[0].children[0].textContent, '🚀');
+  assert.match(errors[0], /Unable to load/);
 });
 
 test('gift points appear on the correct camera tile and follow a returning user', () => {
