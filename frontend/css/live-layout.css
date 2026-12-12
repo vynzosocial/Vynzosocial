@@ -484,6 +484,13 @@ html[dir="rtl"] .live-video-grid > * {
 .live-video-frame.camera-off .live-video-player,
 .live-video-frame .live-video-player[hidden] { display:none; }
 .live-video-frame { position:relative; }
+.live-video-gift-total {
+  position:absolute; top:4px; left:4px; z-index:4;
+  padding:2px 6px; border-radius:8px; background:rgba(0,0,0,.7);
+  color:#fff; font-size:clamp(10px, 2.6vw, 13px); font-weight:700;
+  pointer-events:none;
+}
+.live-video-gift-total[hidden] { display:none; }
 .live-video-label {
   z-index:2;
   background:transparent !important;

@@ -76,6 +76,8 @@ let liveSocketReconnectAttempt = 0;
 let renderedStreamIds = null;
 let liveGiftWallet = { balance: 0, spent: 0, level: 1 };
 let liveGiftRankings = { gifters: [], receivers: [] };
+let liveGiftTotals = [];
+let liveGiftTotalsSessionId = null;
 let latestLiveViewers = [];
 let selectedLiveGiftId = LIVE_GIFT_CATALOG[0]?.id || '';
 const HD_VIDEO_CONSTRAINTS = { width: { ideal: 1920, min: 640 }, height: { ideal: 1080, min: 360 }, frameRate: { ideal: 30, max: 30 }, facingMode: 'user' };
@@ -371,6 +373,7 @@ function renderActiveStreams(streams) {
 async function joinLiveSession(stream) {
   const sessionId = String(stream.id);
   if (selectedLiveSessionId === sessionId && activeRoomSessionId === sessionId) return;
+  resetLiveGiftTotalsForSession(sessionId);
   if (selectedLiveSessionId && selectedLiveSessionId !== sessionId) {
     closeAllPeerConnections();
     await stopLocalMedia();
@@ -549,6 +552,7 @@ function refreshViewers() {
     if (!total || !avatars || !menu) return;
     const viewers = res.viewers || [];
     latestLiveViewers = viewers;
+    renderLiveGiftTotals();
     total.textContent = String(res.total ?? viewers.length);
     avatars.innerHTML = viewers.slice(0, 1)
       .map(v => liveAvatarHtml(v.avatar_url, v.display_name || v.username, 'live-avatar live-avatar-sm'))
@@ -1096,6 +1100,29 @@ function renderLiveGiftRankings() {
     ? `Top receiver: ${topReceiver.receiverName} (${topReceiver.points})`
     : 'Top receiver: —';
   el.textContent = `${gifterText} · ${receiverText}`;
+}
+
+function resetLiveGiftTotalsForSession(sessionId) {
+  if (liveGiftTotalsSessionId === sessionId) return;
+  liveGiftTotalsSessionId = sessionId;
+  liveGiftTotals = [];
+  latestLiveViewers = [];
+}
+
+function renderLiveGiftTotals() {
+  document.querySelectorAll('.live-video-frame').forEach(frame => {
+    const socketId = frame.dataset.peerId === 'self' ? socket?.id : frame.dataset.peerId;
+    const viewer = latestLiveViewers.find(item => item.socketId === socketId);
+    const total = liveGiftTotals.find(item =>
+      (viewer?.id && item.userId === viewer.id) || (socketId && item.socketId === socketId)
+    );
+    const badge = frame.querySelector('.live-video-gift-total');
+    if (!badge) return;
+    const points = total?.points || 0;
+    badge.hidden = !points;
+    badge.textContent = `🎁 ${points}`;
+    badge.setAttribute('aria-label', `${points} gift points received`);
+  });
 }
 
 function renderLiveGiftMessage(event) {
@@ -2060,10 +2087,14 @@ function ensureVideoTile(peerId, isLocal) {
   });
   const avatar = document.createElement('div');
   avatar.className = 'live-tile-avatar';
+  const giftTotal = document.createElement('span');
+  giftTotal.className = 'live-video-gift-total';
+  giftTotal.hidden = true;
   video.setAttribute('controlslist', 'nofullscreen');
   video.disablePictureInPicture = true;
-  frame.append(video, avatar, label, status);
+  frame.append(video, avatar, label, status, giftTotal);
   grid.appendChild(frame);
+  renderLiveGiftTotals();
   setTileVisible(frame, isLocal);
   const knownInfo = isLocal || !canShowTile(peerId)
     ? null
@@ -2372,6 +2403,13 @@ function registerLiveListeners() {
   socket.off('live_gift_sent');
   socket.on('live_gift_sent', (event) => {
     renderLiveGiftMessage(event);
+  });
+
+  socket.off('live_gift_totals');
+  socket.on('live_gift_totals', totals => {
+    liveGiftTotals = totals.filter(item => item && (item.userId || item.socketId)
+      && Number.isSafeInteger(item.points) && item.points > 0);
+    renderLiveGiftTotals();
   });
 
   socket.off('live_gift_wallet');
@@ -3016,6 +3054,7 @@ export async function startBroadcasting(title, category, visibility = 'public', 
 
     const sessionId = String(res.session.id || '');
     if (!sessionId) throw new Error('Invalid livestream session. Please try again.');
+    resetLiveGiftTotalsForSession(sessionId);
     activeBroadcastSessionId = sessionId;
     broadcastStartedAt = Date.now();
     const mainView = document.getElementById('live-main-view');

@@ -504,6 +504,22 @@ export function createRealtimeSocket(options = {}) {
     };
   };
 
+  const sendGiftTotals = to => {
+    if (!room?.isHost) return;
+    const result = sendRoom('live_gift_totals', Array.from(room.giftTotals.values()), to);
+    result?.then(status => {
+      if (status !== 'ok') console.error('Unable to share live gift totals:', status);
+    }).catch(error => console.error('Unable to share live gift totals:', error));
+  };
+
+  const requestGiftTotals = () => {
+    const host = hostSocketId();
+    if (!host) return;
+    sendRoom('live_gift_totals_request', {}, host)?.then(status => {
+      if (status !== 'ok') console.error('Unable to request live gift totals:', status);
+    }).catch(error => console.error('Unable to request live gift totals:', error));
+  };
+
   const applyGiftToRanking = payload => {
     if (!room?.gifts || !payload?.points) return;
     const points = Math.max(0, Math.floor(payload.points));
@@ -644,6 +660,16 @@ export function createRealtimeSocket(options = {}) {
       });
       return;
     }
+    if (event === 'live_gift_totals_request') {
+      if (!room.isHost || payload.to !== socket.id || !room.channel.presenceState()[from]) return;
+      sendGiftTotals(from);
+      return;
+    }
+    if (event === 'live_gift_totals') {
+      if (!from || from !== hostSocketId() || !Array.isArray(data)) return;
+      dispatch('live_gift_totals', data);
+      return;
+    }
     if (event === 'live_gift_sent') {
       if (!room.channel.presenceState()[from]) return;
       const senderMeta = room.channel.presenceState()[from]?.[0] || {};
@@ -670,6 +696,17 @@ export function createRealtimeSocket(options = {}) {
         receiverPlatform: receiverMeta?.platform || null
       };
       applyGiftToRanking(payloadData);
+      if (room.isHost && receiverSocketId) {
+        const key = payloadData.receiverUserId || receiverSocketId;
+        const previous = room.giftTotals.get(key);
+        room.giftTotals.set(key, {
+          userId: payloadData.receiverUserId,
+          socketId: receiverSocketId,
+          points: (previous?.points || 0) + gift.points
+        });
+        dispatch('live_gift_totals', Array.from(room.giftTotals.values()));
+        sendGiftTotals();
+      }
       if (payloadData.receiverUserId) creditGiftReceiver(payloadData.receiverUserId, gift.points);
       dispatch('live_gift_sent', payloadData);
       dispatch('live_gift_rankings', giftSnapshot());
@@ -720,6 +757,7 @@ export function createRealtimeSocket(options = {}) {
       sendRoom('live_layout', { layout: room.layout, hostSocketId: socket.id, hostPlatform: clientPlatform() }, key);
       room.guests.forEach(info => sendRoom('live_stage_guest_info', info, key));
       sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS }, key);
+      sendGiftTotals(key);
       reportViewerCount();
     }
   }
@@ -830,7 +868,8 @@ export function createRealtimeSocket(options = {}) {
       guestRequestId: null,
       hostTimer: null,
       heartbeat: null,
-      gifts: emptyRanking()
+      gifts: emptyRanking(),
+      giftTotals: new Map()
     };
     room = next;
 
@@ -872,6 +911,7 @@ export function createRealtimeSocket(options = {}) {
             disconnected = false;
             dispatch('live_room_reconnected', { sessionId });
             if (isHost) reportViewerCount();
+            else requestGiftTotals();
           }).catch(error => {
             console.error('Unable to restore live presence:', error);
             if (room === next && generation === connectionGeneration) {
@@ -926,6 +966,7 @@ export function createRealtimeSocket(options = {}) {
       dailyCreditDate: wallet.lastDailyCreditDate
     });
     dispatch('live_gift_rankings', giftSnapshot());
+    if (!isHost) requestGiftTotals();
     dispatch('live_viewers_changed');
     ack({ ok: true, messages: [], layout: next.layout, hostSocketId: hostSocketId(), hostPlatform: hostPlatform() });
   };
