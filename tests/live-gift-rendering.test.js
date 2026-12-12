@@ -333,12 +333,28 @@ test('rocket fade begins after all animation frames and finishes before removal'
   assert.match(css, /@keyframes live-gift-rocket-fade\s*\{\s*from\s*\{\s*opacity:\s*1;\s*\}\s*to\s*\{\s*opacity:\s*0;/);
 });
 
-test('dragon celebration loads and replays its GIF, with reduced-motion and error fallbacks', () => {
-  const asset = fs.readFileSync(path.join(__dirname, '../frontend/assets/gifts/dragon.gif'));
-  assert.equal(asset.toString('ascii', 0, 6), 'GIF89a');
-  assert.equal(asset.includes(Buffer.from('NETSCAPE2.0')), false, 'the GIF does not loop during the fade');
+test('dragon celebration replays its transparent artwork and sound, with reduced-motion and error fallbacks', async () => {
+  const asset = fs.readFileSync(path.join(__dirname, '../frontend/assets/gifts/dragon.webp'));
+  assert.equal(asset.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(asset.toString('ascii', 8, 12), 'WEBP');
+  assert.ok(asset[20] & 0x10, 'animated artwork includes transparency');
+  let animationDuration = 0;
+  let loopCount;
+  for (let offset = 12; offset + 8 <= asset.length;) {
+    const tag = asset.toString('ascii', offset, offset + 4);
+    const size = asset.readUInt32LE(offset + 4);
+    if (tag === 'ANIM') loopCount = asset.readUInt16LE(offset + 12);
+    if (tag === 'ANMF') animationDuration += asset.readUIntLE(offset + 20, 3);
+    offset += 8 + size + (size % 2);
+  }
+  assert.equal(loopCount, 1, 'the animation plays once');
+  assert.equal(animationDuration, 3000, 'the full animation plays before fading');
+  const soundAsset = fs.readFileSync(path.join(__dirname, '../frontend/assets/gifts/dragon-roar.wav'));
+  assert.equal(soundAsset.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(soundAsset.toString('ascii', 8, 12), 'WAVE');
   const container = createElement('div');
   const images = [];
+  const sounds = [];
   const timers = new Map();
   const errors = [];
   let nextTimer = 0;
@@ -355,34 +371,47 @@ test('dragon celebration loads and replays its GIF, with reduced-motion and erro
       }
     },
     window: { matchMedia: () => ({ matches: false }) },
-    console: { error: message => errors.push(message) },
+    Audio: class {
+      constructor(src) { this.src = src; sounds.push(this); }
+      play() {
+        this.played = true;
+        return sounds.length === 2 ? Promise.reject(new Error('Autoplay blocked')) : Promise.resolve();
+      }
+    },
+    console: { error: message => errors.push(message), warn: message => errors.push(message) },
     setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
     clearTimeout(id) { timers.delete(id); }
   });
   vm.runInContext(`${icons}\n${celebration}`, context);
   const gift = { giftId: 'dragon', giftName: 'Dragon', points: 2000, animated: true, senderName: 'Ava', receiverName: 'Sam' };
   context.showLiveGiftCelebration(gift);
-  assert.match(images[0].src, /\/dragon\.gif\?launch=\d+-1$/);
+  assert.match(images[0].src, /\/dragon\.webp\?launch=\d+-1$/);
   assert.equal(container.children.length, 0);
+  assert.equal(sounds.length, 0);
   images[0].onload();
   assert.equal(container.children[0].classList.contains('is-dragon'), true);
   assert.equal(container.children[0].children[1].textContent, 'Ava sent Dragon (2000) to Sam');
+  assert.equal(sounds[0].src, '../assets/gifts/dragon-roar.wav');
+  assert.equal(sounds[0].played, true);
   const removal = [...timers.values()][0];
   assert.equal(removal.delay, 3500);
   removal.callback();
   assert.equal(container.children.length, 0);
 
   context.showLiveGiftCelebration(gift);
-  assert.match(images[1].src, /\/dragon\.gif\?launch=\d+-2$/);
+  assert.match(images[1].src, /\/dragon\.webp\?launch=\d+-2$/);
   assert.notEqual(images[1].src, images[0].src);
   images[1].onerror();
   assert.equal(container.children[0].children[0].textContent, '🐉');
   assert.match(errors[0], /Unable to load the dragon/);
+  await Promise.resolve();
+  assert.match(errors[1], /Unable to play the dragon gift sound/);
   container.children[0].remove();
 
   context.window.matchMedia = () => ({ matches: true });
   context.showLiveGiftCelebration(gift);
   assert.equal(images.length, 2);
+  assert.equal(sounds.length, 3);
   assert.equal(container.children[0].children[0].textContent, '🐉');
   assert.equal(container.children[0].classList.contains('is-dragon'), false);
 });

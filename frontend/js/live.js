@@ -749,7 +749,7 @@ function renderLiveGiftIcon(container, giftId, animated = false) {
   image.alt = '';
   // Fragments share an image cache entry; a unique query gives each launch its own playback.
   image.src = animated
-    ? `../assets/gifts/${giftId === 'dragon' ? 'dragon.gif' : 'rocket.webp'}?launch=${Date.now()}-${++liveGiftAnimationSequence}`
+    ? `../assets/gifts/${giftId === 'dragon' ? 'dragon.webp' : 'rocket.webp'}?launch=${Date.now()}-${++liveGiftAnimationSequence}`
     : '../assets/gifts/rocket.png';
   container.appendChild(image);
   return image;
@@ -1217,6 +1217,12 @@ function showLiveGiftCelebration(event) {
   celebration.append(icon, description);
   const show = () => {
     container.appendChild(celebration);
+    if (isDragon) {
+      // CC0 sound by trazzz123: https://opengameart.org/content/cc0-deep-monster-roar
+      const sound = new Audio('../assets/gifts/dragon-roar.wav');
+      sound.volume = 0.6;
+      sound.play().catch(error => console.warn('Unable to play the dragon gift sound:', error));
+    }
     setTimeout(() => celebration.remove(), 3500);
   };
   if (image) {
