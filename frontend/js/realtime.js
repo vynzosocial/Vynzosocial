@@ -695,15 +695,17 @@ export function createRealtimeSocket(options = {}) {
 
   function onPresenceLeave(key, metas, currentPresences) {
     if (!room || key === socket.id) return;
-    if (!currentPresences.length) {
-      room.announcedViewers.delete(key);
-      metas.forEach(meta => {
-        if (meta.userId && !Object.entries(room.channel.presenceState()).some(([presentKey, presences]) =>
-          presentKey !== key && presences.some(presence => presence.userId === meta.userId))) {
-          room.announcedUsers.delete(meta.userId);
-        }
-      });
+    if (currentPresences.length) {
+      dispatch('live_viewers_changed');
+      return;
     }
+    room.announcedViewers.delete(key);
+    metas.forEach(meta => {
+      if (meta.userId && !Object.entries(room.channel.presenceState()).some(([presentKey, presences]) =>
+        presentKey !== key && presences.some(presence => presence.userId === meta.userId))) {
+        room.announcedUsers.delete(meta.userId);
+      }
+    });
     dispatch('viewer_left', { socketId: key });
     dispatch('live_viewers_changed');
     if (room.isHost) {

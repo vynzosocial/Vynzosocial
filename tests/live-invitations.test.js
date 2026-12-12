@@ -69,7 +69,7 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
         },
         status(status) { this.statusCallback(status); },
         signal(payload) { callbacks['broadcast:sig']({ payload }); },
-        join(key, meta) { callbacks['presence:join']({ key, newPresences: [meta] }); },
+        join(key, meta, currentPresences = []) { callbacks['presence:join']({ key, currentPresences, newPresences: [meta] }); },
         leave(key, meta, currentPresences = []) { callbacks['presence:leave']({ key, leftPresences: [meta], currentPresences }); },
         sync() { callbacks['presence:sync'](); }
       };
@@ -134,6 +134,38 @@ test('gift broadcast failure reports that the gift was already sent', async () =
   });
   assert.equal(result.ok, false);
   assert.match(result.error, /gift was sent.*Do not send it again/i);
+});
+
+test('a guest stays on stage when sending a gift updates presence', async () => {
+  const host = await setup(true);
+  const guest = await setup(false, {
+    giftRpc: () => ({ data: { balance: 199, spent: 1, received: 0 }, error: null })
+  });
+  host.channel.signal({ event: 'cmd_guest_request', from: 'guest', to: 'host', data: { socketId: 'guest', name: 'Guest' } });
+  host.socket.emit('live_guest_decision', { socketId: 'guest', accept: true });
+
+  const departures = [];
+  host.socket.on('viewer_left', info => departures.push(info));
+  host.sent.length = 0;
+  const previous = host.state.guest[0];
+  guest.channel.track = async updated => {
+    host.state.guest = [updated];
+    host.channel.join('guest', updated, [previous]);
+    host.channel.leave('guest', previous, [updated]);
+    return 'ok';
+  };
+  const result = await emit(guest.socket, 'live_send_gift', {
+    sessionId: 'room', receiverSocketId: 'host', giftId: 'rose'
+  });
+  assert.equal(result.ok, true);
+  assert.equal(departures.length, 0);
+  assert.equal(host.sent.some(item => item.payload.event === 'live_stage_guest_left'), false);
+  assert.match((await emit(host.socket, 'live_invite_guest', { socketId: 'guest' })).error, /already on stage/);
+
+  delete host.state.guest;
+  host.channel.leave('guest', previous);
+  assert.equal(departures.length, 1);
+  assert.equal(host.sent.some(item => item.payload.event === 'live_stage_guest_left'), true);
 });
 
 test('an uncertain gift is not discarded if its stream has since closed', async () => {
