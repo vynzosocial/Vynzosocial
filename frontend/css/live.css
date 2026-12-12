@@ -1246,23 +1246,26 @@
   font-weight: 700;
 }
 
-.live-gift-celebration.is-rocket {
+.live-gift-celebration.is-rocket,
+.live-gift-celebration.is-dragon {
   flex-direction: column;
   gap: 0;
   padding: 0;
   border: 0;
   background: transparent;
   box-shadow: none;
-  animation: none;
+  animation: live-gift-rocket-fade 500ms ease-out 3s forwards;
 }
 
-.live-gift-celebration.is-rocket .live-gift-art {
+.live-gift-celebration.is-rocket .live-gift-art,
+.live-gift-celebration.is-dragon .live-gift-art {
   width: min(80vw, 420px);
   height: auto;
   max-height: 45vh;
 }
 
-.live-gift-celebration.is-rocket .live-gift-celebration-copy {
+.live-gift-celebration.is-rocket .live-gift-celebration-copy,
+.live-gift-celebration.is-dragon .live-gift-celebration-copy {
   padding: 6px 12px;
   border-radius: 10px;
   background: rgba(25, 12, 45, .92);
@@ -1273,6 +1276,11 @@
   0% { opacity: 0; transform: scale(.3) rotate(-18deg); }
   70% { opacity: 1; transform: scale(1.25) rotate(8deg); }
   100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+@keyframes live-gift-rocket-fade {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

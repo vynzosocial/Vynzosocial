@@ -737,19 +737,19 @@ function getLiveGiftIcon(giftId) {
   return LIVE_GIFT_ICONS[giftId] || '🎁';
 }
 
-let liveRocketAnimationSequence = 0;
+let liveGiftAnimationSequence = 0;
 
 function renderLiveGiftIcon(container, giftId, animated = false) {
-  if (giftId !== 'rocket') {
+  if (giftId !== 'rocket' && !(giftId === 'dragon' && animated)) {
     container.textContent = getLiveGiftIcon(giftId);
     return null;
   }
   const image = document.createElement('img');
   image.className = 'live-gift-art';
   image.alt = '';
-  // A unique fragment restarts the cached animation for each gift.
+  // Fragments share an image cache entry; a unique query gives each launch its own playback.
   image.src = animated
-    ? `../assets/gifts/rocket.webp#${++liveRocketAnimationSequence}`
+    ? `../assets/gifts/${giftId === 'dragon' ? 'dragon.gif' : 'rocket.webp'}?launch=${Date.now()}-${++liveGiftAnimationSequence}`
     : '../assets/gifts/rocket.png';
   container.appendChild(image);
   return image;
@@ -1198,6 +1198,7 @@ function renderLiveGiftMessage(event) {
 function showLiveGiftCelebration(event) {
   const isRocket = event.giftId === 'rocket' && event.points === 100;
   if (!isRocket && (!event.animated || event.points <= 100)) return;
+  const isDragon = event.giftId === 'dragon';
   const container = document.getElementById('live-gift-celebrations');
   if (!container) return;
   const celebration = document.createElement('div');
@@ -1208,7 +1209,8 @@ function showLiveGiftCelebration(event) {
   icon.setAttribute('aria-hidden', 'true');
   const reducedMotion = typeof window !== 'undefined'
     && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const image = renderLiveGiftIcon(icon, event.giftId, isRocket && !reducedMotion);
+  if (isDragon && !reducedMotion) celebration.classList.add('is-dragon');
+  const image = renderLiveGiftIcon(icon, event.giftId, (isRocket || isDragon) && !reducedMotion);
   const description = document.createElement('span');
   description.className = 'live-gift-celebration-copy';
   description.textContent = `${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
@@ -1217,9 +1219,9 @@ function showLiveGiftCelebration(event) {
     container.appendChild(celebration);
     setTimeout(() => celebration.remove(), 3500);
   };
-  if (isRocket && image) {
+  if (image) {
     const timeout = setTimeout(() => {
-      console.error('The rocket gift image did not load.');
+      console.error(`The ${event.giftId} gift image did not load.`);
       image.onload = null;
       image.onerror = null;
       icon.textContent = getLiveGiftIcon(event.giftId);
@@ -1231,7 +1233,7 @@ function showLiveGiftCelebration(event) {
     };
     image.onerror = () => {
       clearTimeout(timeout);
-      console.error('Unable to load the rocket gift image.');
+      console.error(`Unable to load the ${event.giftId} gift image.`);
       icon.textContent = getLiveGiftIcon(event.giftId);
       show();
     };

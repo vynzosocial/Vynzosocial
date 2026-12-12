@@ -236,11 +236,11 @@ test('high-value gifts appear over video and disappear after the celebration', (
   context.showLiveGiftCelebration({ animated: true, points: 100 });
   assert.equal(container.children.length, 0);
   context.showLiveGiftCelebration({
-    animated: true, giftId: 'dragon', giftName: 'Dragon',
+    animated: true, giftId: 'lion', giftName: 'Lion',
     points: 2000, senderName: '<Ava>', receiverName: 'Sam'
   });
-  assert.equal(container.children[0].children[0].textContent, '🐉');
-  assert.equal(container.children[0].children[1].textContent, '<Ava> sent Dragon (2000) to Sam');
+  assert.equal(container.children[0].children[0].textContent, '🦁');
+  assert.equal(container.children[0].children[1].textContent, '<Ava> sent Lion (2000) to Sam');
   assert.equal(timers[0].delay, 3500);
   timers[0].callback();
   assert.equal(container.children.length, 0);
@@ -273,7 +273,7 @@ test('the 100-point rocket plays its transparent launch when received', () => {
     giftId: 'rocket', giftName: 'Rocket', points: 100,
     senderName: 'Ava', receiverName: 'Sam', animated: false
   });
-  assert.equal(images[0].src, '../assets/gifts/rocket.webp#1');
+  assert.match(images[0].src, /^\.\.\/assets\/gifts\/rocket\.webp\?launch=\d+-1$/);
   assert.equal(container.children.length, 0, 'animation waits for the image to load');
   images[0].onload();
   assert.equal(container.children.length, 1);
@@ -287,7 +287,8 @@ test('the 100-point rocket plays its transparent launch when received', () => {
     giftId: 'rocket', giftName: 'Rocket', points: 100,
     senderName: 'Ava', receiverName: 'Sam', animated: false
   });
-  assert.equal(images[1].src, '../assets/gifts/rocket.webp#2');
+  assert.match(images[1].src, /^\.\.\/assets\/gifts\/rocket\.webp\?launch=\d+-2$/);
+  assert.notEqual(images[1].src, images[0].src, 'each launch has a separate image cache entry');
   images[1].onload();
   container.children[0].remove();
 
@@ -311,6 +312,79 @@ test('the 100-point rocket plays its transparent launch when received', () => {
   images[3].onerror();
   assert.equal(container.children[0].children[0].textContent, '🚀');
   assert.match(errors[0], /Unable to load/);
+});
+
+test('rocket fade begins after all animation frames and finishes before removal', () => {
+  const asset = fs.readFileSync(path.join(__dirname, '../frontend/assets/gifts/rocket.webp'));
+  let duration = 0;
+  for (let offset = 12; offset + 8 <= asset.length;) {
+    const size = asset.readUInt32LE(offset + 4);
+    if (asset.toString('ascii', offset, offset + 4) === 'ANMF') {
+      duration += asset.readUIntLE(offset + 20, 3);
+    }
+    offset += 8 + size + (size % 2);
+  }
+  const css = fs.readFileSync(path.join(__dirname, '../frontend/css/live.css'), 'utf8');
+  const rocketRule = css.match(/\.live-gift-celebration\.is-rocket,\s*\.live-gift-celebration\.is-dragon\s*\{([^}]+)\}/)[1];
+  const fade = rocketRule.match(/animation:\s*live-gift-rocket-fade\s+(\d+)ms\s+ease-out\s+(\d+)s\s+forwards/);
+  assert.ok(fade, 'rocket has a delayed fade');
+  assert.equal(Number(fade[2]) * 1000, duration);
+  assert.equal(Number(fade[2]) * 1000 + Number(fade[1]), 3500);
+  assert.match(css, /@keyframes live-gift-rocket-fade\s*\{\s*from\s*\{\s*opacity:\s*1;\s*\}\s*to\s*\{\s*opacity:\s*0;/);
+});
+
+test('dragon celebration loads and replays its GIF, with reduced-motion and error fallbacks', () => {
+  const asset = fs.readFileSync(path.join(__dirname, '../frontend/assets/gifts/dragon.gif'));
+  assert.equal(asset.toString('ascii', 0, 6), 'GIF89a');
+  assert.equal(asset.includes(Buffer.from('NETSCAPE2.0')), false, 'the GIF does not loop during the fade');
+  const container = createElement('div');
+  const images = [];
+  const timers = new Map();
+  const errors = [];
+  let nextTimer = 0;
+  const icons = source.slice(source.indexOf('const LIVE_GIFT_ICONS'), source.indexOf('\nfunction normalizeLiveLevel'));
+  const celebration = source.slice(source.indexOf('function showLiveGiftCelebration('), source.indexOf('\nlet liveGridResizeObserver'));
+  const context = vm.createContext({
+    document: {
+      getElementById: () => container,
+      createElement(tagName) {
+        const element = createElement(tagName);
+        element.remove = () => { container.children.splice(container.children.indexOf(element), 1); };
+        if (tagName === 'img') images.push(element);
+        return element;
+      }
+    },
+    window: { matchMedia: () => ({ matches: false }) },
+    console: { error: message => errors.push(message) },
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  vm.runInContext(`${icons}\n${celebration}`, context);
+  const gift = { giftId: 'dragon', giftName: 'Dragon', points: 2000, animated: true, senderName: 'Ava', receiverName: 'Sam' };
+  context.showLiveGiftCelebration(gift);
+  assert.match(images[0].src, /\/dragon\.gif\?launch=\d+-1$/);
+  assert.equal(container.children.length, 0);
+  images[0].onload();
+  assert.equal(container.children[0].classList.contains('is-dragon'), true);
+  assert.equal(container.children[0].children[1].textContent, 'Ava sent Dragon (2000) to Sam');
+  const removal = [...timers.values()][0];
+  assert.equal(removal.delay, 3500);
+  removal.callback();
+  assert.equal(container.children.length, 0);
+
+  context.showLiveGiftCelebration(gift);
+  assert.match(images[1].src, /\/dragon\.gif\?launch=\d+-2$/);
+  assert.notEqual(images[1].src, images[0].src);
+  images[1].onerror();
+  assert.equal(container.children[0].children[0].textContent, '🐉');
+  assert.match(errors[0], /Unable to load the dragon/);
+  container.children[0].remove();
+
+  context.window.matchMedia = () => ({ matches: true });
+  context.showLiveGiftCelebration(gift);
+  assert.equal(images.length, 2);
+  assert.equal(container.children[0].children[0].textContent, '🐉');
+  assert.equal(container.children[0].classList.contains('is-dragon'), false);
 });
 
 test('gift points appear on the correct camera tile and follow a returning user', () => {
