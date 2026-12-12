@@ -1,5 +1,5 @@
 import { apiRequest } from './api.js?v=sb6';
-import { createRealtimeSocket } from './realtime.js?v=sb20';
+import { createRealtimeSocket } from './realtime.js?v=sb21';
 import { syncNativeUnreadNotifications } from './native-push.mjs';
 
 const POLL_MS = 30000;

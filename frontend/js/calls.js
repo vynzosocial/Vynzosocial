@@ -1,5 +1,5 @@
 ﻿import { API_ORIGIN } from './config.js?v=sb4';
-import { createRealtimeSocket, setGroupCallsReady, supportsGroupCalls, coordinatorReady } from './realtime.js?v=sb20';
+import { createRealtimeSocket, setGroupCallsReady, supportsGroupCalls, coordinatorReady } from './realtime.js?v=sb21';
 import { apiRequest } from './api.js?v=sb6';
 import { PUSH_NOTIFICATIONS_ENABLED } from './push-config.mjs';
 import { shouldUseCoordinator } from './call-route.mjs';

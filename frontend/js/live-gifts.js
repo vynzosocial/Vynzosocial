@@ -36,7 +36,7 @@ export const LIVE_GIFT_CATALOG = Object.freeze([
   { id: 'king-throne', name: 'King Throne', points: 8000 },
   { id: 'universe', name: 'Universe', points: 10000 },
   { id: 'legend-drop', name: 'Legend Drop', points: 15000 }
-].map(gift => Object.freeze({ ...gift, animated: gift.points >= 100 })));
+].map(gift => Object.freeze({ ...gift, animated: gift.points > 100 })));
 
 export const LIVE_GIFT_MAP = Object.freeze(new Map(LIVE_GIFT_CATALOG.map(gift => [gift.id, gift])));
 

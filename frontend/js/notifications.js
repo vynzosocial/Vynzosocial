@@ -1,8 +1,8 @@
 ﻿import { apiRequest } from './api.js?v=sb6';
-import { createRealtimeSocket } from './realtime.js?v=sb20';
-import { initCalls } from './calls.js?v=audio3';
+import { createRealtimeSocket } from './realtime.js?v=sb21';
+import { initCalls } from './calls.js?v=audio4';
 import { enableNativePush, hasNativePush } from './native-push.mjs';
-import { initInboxCount } from './inbox-count.js';
+import { initInboxCount } from './inbox-count.js?v=sb21';
 import { supabase } from './supabase-client.js';
 
 const ASKED_KEY = 'vynzo_notify_prompt_dismissed';

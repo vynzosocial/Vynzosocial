@@ -1154,6 +1154,46 @@
   animation: live-gift-arrive 650ms cubic-bezier(.2, .8, .2, 1) both;
 }
 
+.live-gift-celebrations {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.live-gift-celebration {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(90%, 420px);
+  padding: 10px 16px;
+  border: 1px solid #ffce63;
+  border-radius: 16px;
+  background: rgba(25, 12, 45, .92);
+  color: #fff;
+  box-shadow: 0 0 28px rgba(255, 190, 80, .55);
+  animation: live-gift-arrive 650ms cubic-bezier(.2, .8, .2, 1) both;
+}
+
+.live-gift-celebration-icon {
+  flex: 0 0 auto;
+  font-size: clamp(42px, 10vw, 80px);
+  line-height: 1;
+}
+
+.live-gift-celebration-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(13px, 3vw, 18px);
+  font-weight: 700;
+}
+
 @keyframes live-gift-arrive {
   0% { opacity: 0; transform: scale(.3) rotate(-18deg); }
   70% { opacity: 1; transform: scale(1.25) rotate(8deg); }
@@ -1161,7 +1201,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-gift-message-icon {
+  .live-gift-message-icon,
+  .live-gift-celebration {
     animation: none !important;
   }
 }

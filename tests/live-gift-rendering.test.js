@@ -77,6 +77,45 @@ test('high-value gifts show their matching icon with the arrival animation', () 
   assert.equal(row.classList.contains('is-animated'), true);
 });
 
+test('only gifts worth more than 100 points are animated', () => {
+  const gifts = fs.readFileSync(path.join(__dirname, '../frontend/js/live-gifts.js'), 'utf8')
+    .replace(/^export /gm, '');
+  const context = vm.createContext({});
+  vm.runInContext(`${gifts}\nthis.getGift = getLiveGiftById;`, context);
+  assert.equal(context.getGift('camera').animated, false);
+  assert.equal(context.getGift('treasure-box').animated, true);
+});
+
+test('high-value gifts appear over video and disappear after the celebration', () => {
+  const container = createElement('div');
+  const timers = [];
+  const icons = source.slice(source.indexOf('const LIVE_GIFT_ICONS'), source.indexOf('\nfunction normalizeLiveLevel'));
+  const celebration = source.slice(source.indexOf('function showLiveGiftCelebration('), source.indexOf('\nlet liveGridResizeObserver'));
+  const context = vm.createContext({
+    document: {
+      getElementById: id => id === 'live-gift-celebrations' ? container : null,
+      createElement(tagName) {
+        const element = createElement(tagName);
+        element.remove = () => { container.children.splice(container.children.indexOf(element), 1); };
+        return element;
+      }
+    },
+    setTimeout(callback, delay) { timers.push({ callback, delay }); }
+  });
+  vm.runInContext(`${icons}\n${celebration}`, context);
+  context.showLiveGiftCelebration({ animated: true, points: 100 });
+  assert.equal(container.children.length, 0);
+  context.showLiveGiftCelebration({
+    animated: true, giftId: 'dragon', giftName: 'Dragon',
+    points: 2000, senderName: '<Ava>', receiverName: 'Sam'
+  });
+  assert.equal(container.children[0].children[0].textContent, '🐉');
+  assert.equal(container.children[0].children[1].textContent, '<Ava> sent Dragon (2000) to Sam');
+  assert.equal(timers[0].delay, 3500);
+  timers[0].callback();
+  assert.equal(container.children.length, 0);
+});
+
 test('gift points appear on the correct camera tile and follow a returning user', () => {
   const makeFrame = peerId => {
     const badge = createElement('span');
@@ -86,10 +125,11 @@ test('gift points appear on the correct camera tile and follow a returning user'
   const renderer = source.slice(source.indexOf('function renderLiveGiftTotals()'), source.indexOf('\nfunction renderLiveGiftMessage('));
   const context = vm.createContext({
     document: { querySelectorAll: () => frames },
+    localStorage: { getItem: () => JSON.stringify({ id: 'host-user' }) },
     socket: { id: 'host' },
     latestLiveViewers: [{ id: 'guest-user', socketId: 'guest-new' }],
     liveGiftTotals: [
-      { socketId: 'host', userId: 'host-user', points: 5 },
+      { userId: 'host-user', points: 5 },
       { socketId: 'guest-old', userId: 'guest-user', points: 101 }
     ]
   });
@@ -104,8 +144,7 @@ test('gift points appear on the correct camera tile and follow a returning user'
   assert.equal(frames[0].badge.hidden, true);
 });
 
-test('host shares accumulated gift points with new viewers and ignores forged totals', () => {
-  const messages = [];
+test('gift notifications are verified against the database and duplicates are ignored', async () => {
   const events = [];
   const presence = {
     host: [{ isHost: true, userId: 'host-user', name: 'Host' }],
@@ -114,34 +153,31 @@ test('host shares accumulated gift points with new viewers and ignores forged to
     returning: [{ userId: 'guest-user', name: 'Guest' }]
   };
   const room = {
-    isHost: true,
-    giftTotals: new Map(),
+    sessionId: 'room',
+    seenGifts: new Set(),
+    giftValidations: new Set(),
+    giftTotalsRevision: 0,
     channel: { presenceState: () => presence }
   };
-  const helpers = realtime.slice(realtime.indexOf('  const sendGiftTotals ='), realtime.indexOf('  const applyGiftToRanking ='));
+  const helpers = realtime.slice(realtime.indexOf('  const refreshGiftTotals ='), realtime.indexOf('  const applyGiftToRanking ='));
   const signal = realtime.slice(realtime.indexOf('  function onRoomSignal('), realtime.indexOf('\n  function onPresenceJoin('));
   const context = vm.createContext({
     room, socket: { id: 'host' }, hostSocketId: () => 'host',
-    sendRoom(event, data, to) { messages.push({ event, data, to }); return Promise.resolve('ok'); },
     dispatch(event, data) { events.push({ event, data }); },
-    applyGiftToRanking() {}, creditGiftReceiver() {}, giftSnapshot: () => ({}),
-    getLiveGiftById: id => id === 'rose' ? { id, name: 'Rose', points: 1 } : { id, name: 'Fire', points: 5 },
+    supabase: { rpc: async (name, args) => name === 'live_gift_totals'
+      ? { data: [{ userId: 'guest-user', points: 1 }] }
+      : { data: { id: args.p_id, senderUserId: 'sender-user', receiverUserId: 'guest-user', giftId: 'rose', points: 1 } } },
+    applyGiftToRanking() {}, giftSnapshot: () => ({}),
+    getLiveGiftById: id => ({ id, name: 'Rose', points: 1 }),
     console
   });
   vm.runInContext(`${helpers}\n${signal}`, context);
-  for (const [giftId, receiverSocketId] of [['rose', 'guest'], ['fire', 'returning']]) {
-    context.onRoomSignal({ event: 'live_gift_sent', from: 'sender', data: { giftId, receiverSocketId } });
-  }
-  assert.equal(room.giftTotals.get('guest-user').points, 6);
-  context.onRoomSignal({ event: 'live_gift_totals_request', from: 'sender', to: 'host', data: {} });
-  const snapshot = messages.at(-1);
-  assert.equal(snapshot.to, 'sender');
-  assert.equal(snapshot.data[0].points, 6);
-  const before = events.length;
-  context.onRoomSignal({ event: 'live_gift_totals', from: 'sender', data: [{ points: 999 }] });
-  assert.equal(events.length, before);
-  context.onRoomSignal({ event: 'live_gift_totals', from: 'host', data: snapshot.data });
-  assert.equal(events.at(-1).data[0].points, 6);
+  context.onRoomSignal({ event: 'live_gift_sent', from: 'guest', data: { id: 'gift' } });
+  context.onRoomSignal({ event: 'live_gift_sent', from: 'sender', data: { id: 'gift', receiverSocketId: 'guest' } });
+  context.onRoomSignal({ event: 'live_gift_sent', from: 'sender', data: { id: 'gift', receiverSocketId: 'guest' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.filter(event => event.event === 'live_gift_sent').length, 1);
+  assert.equal(events.find(event => event.event === 'live_gift_totals').data[0].points, 1);
 });
 
 test('gift totals survive returning to the same live but reset for a new live', () => {

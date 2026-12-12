@@ -9,6 +9,8 @@ const source = fs.readFileSync(path.join(__dirname, '../frontend/js/realtime.js'
   .replaceAll('export async function ', 'async function ')
   .replaceAll('export function ', 'function ');
 const liveSource = fs.readFileSync(path.join(__dirname, '../frontend/js/live.js'), 'utf8');
+const giftsSource = fs.readFileSync(path.join(__dirname, '../frontend/js/live-gifts.js'), 'utf8')
+  .replace(/^export /gm, '');
 const badge = liveSource.slice(liveSource.indexOf('function appendLiveWebBadge('), liveSource.indexOf('\nfunction createLiveStage('));
 const invitationUI = badge + liveSource.slice(liveSource.indexOf('function inviteLiveViewer('), liveSource.indexOf('function renderChatMessage('));
 
@@ -27,7 +29,7 @@ function chatElement() {
   };
 }
 
-async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, completeHandoff = true, existingMembers = {}, guestSocketId = 'guest' } = {}) {
+async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, completeHandoff = true, existingMembers = {}, guestSocketId = 'guest', giftRpc, giftBroadcast } = {}) {
   const sent = [];
   const channels = new Map();
   const removedChannels = [];
@@ -43,6 +45,12 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
   const supabase = {
     auth: { getSession: async () => ({ data: { session: { access_token: 'token' } } }) },
     realtime: { setAuth: async () => {} },
+    rpc: async (name, args) => {
+      if (name === 'live_gift_wallet') return { data: { balance: 200, spent: 0, received: 0 }, error: null };
+      if (name === 'live_gift_totals') return { data: [], error: null };
+      if (name === 'send_live_gift' && giftRpc) return giftRpc(args);
+      throw new Error(`Unexpected RPC: ${name}`);
+    },
     channel(name) {
       const callbacks = {};
       const channel = {
@@ -53,6 +61,7 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
         presenceState: () => state,
         send: async payload => {
           sent.push(payload);
+          if (payload.payload?.event === 'live_gift_sent' && giftBroadcast) return giftBroadcast();
           if (duplicateDevice && completeHandoff && payload.payload?.event === 'live_session_replaced') {
             delete state[payload.payload.to];
           }
@@ -69,27 +78,77 @@ async function setup(isHost, { duplicateDevice = false, existingJoinOrder = 1, c
     },
     removeChannel: async channel => { removedChannels.push(channel); }
   };
+  const storage = new Map([['vynzo_user', JSON.stringify(user)]]);
   const context = {
     supabase,
     apiRequest: async () => ({ liveStreams: [{ id: 'room', host_id: 'host-user' }] }),
     createOfflineSocket() { throw new Error('Unexpected offline socket'); },
-    localStorage: { getItem: () => JSON.stringify(user) },
+    localStorage: {
+      getItem: key => storage.get(key) || null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key)
+    },
     crypto: { randomUUID: () => isHost ? 'host' : duplicateDevice ? 'guest-device-2' : guestSocketId },
     window: { addEventListener() {} },
     console, setTimeout: fn => { fn(); return 1; }, clearTimeout() {},
     setInterval: () => 1, clearInterval() {}
   };
   vm.createContext(context);
-  vm.runInContext(`${source}\nthis.makeSocket = createRealtimeSocket;`, context);
+  vm.runInContext(`${giftsSource}\n${source}\nthis.makeSocket = createRealtimeSocket;`, context);
   const socket = context.makeSocket({ autoConnect: false });
   const result = await new Promise(resolve => socket.emit('join_live_room', 'room', resolve));
   if (completeHandoff) assert.equal(result.ok, true);
-  return { socket, channel: channels.get('live:room'), sent, state, removedChannels, joinResult: result, context };
+  return { socket, channel: channels.get('live-v2:room'), sent, state, storage, removedChannels, joinResult: result, context };
 }
 
 function emit(socket, event, data) {
   return new Promise(resolve => socket.emit(event, data, resolve));
 }
+
+test('uncertain gift sends retry with the same request ID', async () => {
+  const requests = [];
+  const host = await setup(true, {
+    giftRpc: args => {
+      requests.push(args);
+      return requests.length === 1
+        ? { error: { message: 'Network error' } }
+        : { data: { balance: 199, spent: 1, received: 0 }, error: null };
+    }
+  });
+  const gift = { sessionId: 'room', receiverSocketId: 'guest', giftId: 'rose' };
+  assert.equal((await emit(host.socket, 'live_send_gift', gift)).ok, false);
+  assert.equal((await emit(host.socket, 'live_send_gift', { ...gift, giftId: 'fire' })).ok, false);
+  assert.equal((await emit(host.socket, 'live_send_gift', gift)).ok, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].p_id, requests[1].p_id);
+  assert.equal(host.storage.has('vynzo_live_gift_pending:host-user:room'), false);
+});
+
+test('gift broadcast failure reports that the gift was already sent', async () => {
+  const host = await setup(true, {
+    giftRpc: () => ({ data: { balance: 199, spent: 1, received: 0 }, error: null }),
+    giftBroadcast: () => { throw new Error('Broadcast unavailable'); }
+  });
+  const result = await emit(host.socket, 'live_send_gift', {
+    sessionId: 'room', receiverSocketId: 'guest', giftId: 'rose'
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /gift was sent.*Do not send it again/i);
+});
+
+test('an uncertain gift is not discarded if its stream has since closed', async () => {
+  let attempts = 0;
+  const host = await setup(true, {
+    giftRpc: () => ({ error: ++attempts === 1
+      ? { message: 'Network error' }
+      : { code: 'P0001', message: 'Livestream unavailable' } })
+  });
+  const gift = { sessionId: 'room', receiverSocketId: 'guest', giftId: 'rose' };
+  await emit(host.socket, 'live_send_gift', gift);
+  const retry = await emit(host.socket, 'live_send_gift', gift);
+  assert.match(retry.error, /could not be confirmed/i);
+  assert.equal(host.storage.has('vynzo_live_gift_pending:host-user:room'), true);
+});
 
 test('a returning guest retries a request that reaches the host before presence synchronizes', async () => {
   const host = await setup(true);
@@ -109,6 +168,7 @@ test('a returning guest retries a request that reaches the host before presence 
   Object.assign(guest.context, {
     socket: guest.socket, isGuestRole: () => true, guestOnStage: false, guestRequestPending: false,
     updateLocalMediaControls() {}, showLiveError: error => { throw new Error(error); },
+    myStageInfo: null, stageGuestIds: new Set(), showStageGuestTile() {},
     setTimeout: () => ++nextTimer, clearTimeout() {},
     setInterval: fn => { const id = ++nextTimer; intervals.set(id, fn); return id; },
     clearInterval: id => intervals.delete(id)
@@ -119,12 +179,18 @@ test('a returning guest retries a request that reaches the host before presence 
   guest.channel.send = async packet => { const result = await guestSend(packet); host.channel.signal(packet.payload); return result; };
   const hostSend = host.channel.send;
   let dropReceipt = true;
+  let dropApproval = true;
   host.channel.send = async packet => {
     const result = await hostSend(packet);
     if (dropReceipt && packet.payload.event === 'live_guest_request_received') {
       dropReceipt = false;
       return result;
     }
+    if (dropApproval && packet.payload.event === 'live_guest_approved') {
+      dropApproval = false;
+      return result;
+    }
+    if (packet.payload.event === 'live_stage_guest_info') return result;
     guest.channel.signal(packet.payload);
     return result;
   };
@@ -143,16 +209,20 @@ test('a returning guest retries a request that reaches the host before presence 
   for (const tick of intervals.values()) tick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests.length, 2, 'retries must not create duplicate host requests');
-  assert.equal(intervals.size, 0, 'a repeated receipt confirms delivery');
+  assert.equal(intervals.size, 1, 'delivery keeps retrying until the decision arrives');
   assert.equal(guest.context.guestOnStage, false, 'delivery confirmation is not host approval');
   assert.equal(guest.context.guestRequestPending, true);
   host.socket.emit('live_guest_decision', { socketId: 'guest-return', accept: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guest.context.guestOnStage, false, 'a lost approval must not appear successful');
+  for (const tick of intervals.values()) tick();
   assert.equal(await approval, true);
   assert.equal(guest.context.guestOnStage, true);
+  assert.equal(guest.context.myStageInfo.socketId, 'guest-return');
   assert.equal(intervals.size, 0, 'approval stops request retries');
 });
 
-test('only the host receipt for the current request stops delivery retries', async () => {
+test('receipts do not stop retries and stale approvals cannot join the stage', async () => {
   const { socket, channel, sent, context } = await setup(false);
   const intervals = new Map();
   let nextId = 0;
@@ -171,7 +241,39 @@ test('only the host receipt for the current request stops delivery retries', asy
   intervals.get(1)();
   assert.equal(sent.length, beforeRetry + 1);
   channel.signal({ event: 'live_guest_request_received', from: 'host', to: 'guest', data: { requestId: current } });
+  assert.equal(intervals.size, 1);
+  channel.signal({ event: 'live_guest_approved', from: 'host', to: 'guest', data: { requestId: previous } });
+  assert.equal(intervals.size, 1);
+  channel.signal({ event: 'live_guest_approved', from: 'host', to: 'guest', data: { requestId: current } });
   assert.equal(intervals.size, 0);
+});
+
+test('a guest sees stage status until leaving the stage', () => {
+  const status = { textContent: '' };
+  const request = { hidden: false };
+  const leave = { hidden: true };
+  const elements = {
+    'live-media-status': status,
+    'live-request-stage-btn': request,
+    'live-turn-media-off-btn': leave
+  };
+  const controls = liveSource.slice(liveSource.indexOf('function updateLocalMediaControls('), liveSource.indexOf('\nfunction applyCameraMirror('));
+  const context = vm.createContext({
+    document: { getElementById: id => elements[id] || null },
+    isGuestRole: () => true,
+    guestOnStage: true, guestRequestPending: false, imageStream: null,
+    applyCameraMirror() {}, applyMute() {}, updateVideoGridLayout() {}
+  });
+  vm.runInContext(controls, context);
+  context.updateLocalMediaControls('');
+  assert.equal(status.textContent, 'You are on stage');
+  assert.equal(request.hidden, true);
+  assert.equal(leave.hidden, false);
+  context.guestOnStage = false;
+  context.updateLocalMediaControls('');
+  assert.equal(status.textContent, '');
+  assert.equal(request.hidden, false);
+  assert.equal(leave.hidden, true);
 });
 
 test('guest delivery retries stop on leaving the room and report an unreachable host', async () => {

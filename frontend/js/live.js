@@ -1,6 +1,6 @@
 import { apiRequest } from './api.js?v=sb6';
 import { API_ORIGIN } from './config.js?v=sb4';
-import { createRealtimeSocket } from './realtime.js?v=sb20';
+import { createRealtimeSocket } from './realtime.js?v=sb21';
 import { startLiveFrameGuard } from './content-guard.js?v=1';
 import { createCameraFilter } from './live-camera-filter.js?v=7';
 import { openShareDialog, SHARE_BASE_URL } from './share.js?v=5';
@@ -10,7 +10,7 @@ import { createAudioDevices } from './audio-devices.js?v=1';
 import { attachChatComposer } from './chat-composer.js?v=1';
 import { setScreenGuard } from './screen-guard.js';
 import { createCameraSwitcher } from './camera-devices.js';
-import { LIVE_GIFT_CATALOG, pointsToLevelProgress } from './live-gifts.js?v=1';
+import { LIVE_GIFT_CATALOG, pointsToLevelProgress } from './live-gifts.js?v=2';
 try { screen.orientation?.lock?.('portrait').catch(() => {}); } catch { /* unsupported */ }
 
 let stopLiveFrameGuard = null;
@@ -857,6 +857,7 @@ function createLiveStage(placeholder, isHost, hostUsername = '', title = '', hos
         </form>
       </section>
       <div class="live-video-area">
+        <div class="live-gift-celebrations" id="live-gift-celebrations" aria-live="polite"></div>
         ${isHost ? `<div class="live-stage-toolbar">
           <details class="live-host-panel" id="live-host-panel">
             <summary>Manage guests <span id="live-request-count" aria-live="polite"></span></summary>
@@ -1027,14 +1028,18 @@ function attachLiveGiftControls(sessionId) {
       return;
     }
     sendButton.disabled = true;
-    socket.timeout(7000).emit('live_send_gift', {
+    const timer = setTimeout(() => {
+      showLiveError('Gift delivery is taking longer than expected. Please wait or reload before retrying.');
+    }, 30000);
+    socket.emit('live_send_gift', {
       sessionId,
       receiverSocketId,
       giftId
-    }, (error, result) => {
+    }, result => {
+      clearTimeout(timer);
       sendButton.disabled = false;
-      if (error || !result?.ok) {
-        showLiveError(result?.error || 'Unable to send gift right now.');
+      if (!result?.ok) {
+        showLiveError(result?.error || 'Gift delivery could not be confirmed. Retry the same gift.');
         return;
       }
       setOpen(false);
@@ -1110,11 +1115,13 @@ function resetLiveGiftTotalsForSession(sessionId) {
 }
 
 function renderLiveGiftTotals() {
+  const selfId = JSON.parse(localStorage.getItem('vynzo_user') || '{}').id;
   document.querySelectorAll('.live-video-frame').forEach(frame => {
     const socketId = frame.dataset.peerId === 'self' ? socket?.id : frame.dataset.peerId;
     const viewer = latestLiveViewers.find(item => item.socketId === socketId);
+    const userId = frame.dataset.peerId === 'self' ? selfId : viewer?.id;
     const total = liveGiftTotals.find(item =>
-      (viewer?.id && item.userId === viewer.id) || (socketId && item.socketId === socketId)
+      (userId && item.userId === userId) || (socketId && item.socketId === socketId)
     );
     const badge = frame.querySelector('.live-video-gift-total');
     if (!badge) return;
@@ -1141,6 +1148,24 @@ function renderLiveGiftMessage(event) {
   if (event.animated) row.classList.add('is-animated');
   chatBox.appendChild(row);
   chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+function showLiveGiftCelebration(event) {
+  if (!event.animated || event.points <= 100) return;
+  const container = document.getElementById('live-gift-celebrations');
+  if (!container) return;
+  const celebration = document.createElement('div');
+  celebration.className = 'live-gift-celebration';
+  const icon = document.createElement('span');
+  icon.className = 'live-gift-celebration-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = getLiveGiftIcon(event.giftId);
+  const description = document.createElement('span');
+  description.className = 'live-gift-celebration-copy';
+  description.textContent = `${event.senderName} sent ${event.giftName} (${event.points}) to ${event.receiverName}`;
+  celebration.append(icon, description);
+  container.appendChild(celebration);
+  setTimeout(() => celebration.remove(), 3500);
 }
 
 let liveGridResizeObserver = null;
@@ -1637,7 +1662,15 @@ function requestGuestSlot(acceptInvite = false) {
       }
       resolve(approved);
     };
-    const onApproved = () => finish(true);
+    const onApproved = ({ info } = {}) => {
+      if (finished) return;
+      if (info?.socketId && info.socketId === socket.id) {
+        myStageInfo = info;
+        stageGuestIds.add(info.socketId);
+        showStageGuestTile('self', info, true);
+      }
+      finish(true);
+    };
     const onDenied = ({ reason } = {}) => finish(false, reason || 'The host declined your request.');
     const onRemoved = () => finish(false, 'The host removed you from the stage. You can continue watching.', false);
     const onStageLeft = ({ socketId } = {}) => {
@@ -1710,7 +1743,7 @@ function updateLocalMediaControls(message) {
   const removeImageButton = document.getElementById('live-remove-image-btn');
   const requestStageButton = document.getElementById('live-request-stage-btn');
   const guest = isGuestRole();
-  if (status) status.textContent = message;
+  if (status) status.textContent = message || (guest && guestOnStage ? 'You are on stage' : '');
   if (offButton) offButton.hidden = !guest || !guestOnStage;
   if (removeImageButton) removeImageButton.hidden = !imageStream;
   if (requestStageButton) {
@@ -2403,6 +2436,7 @@ function registerLiveListeners() {
   socket.off('live_gift_sent');
   socket.on('live_gift_sent', (event) => {
     renderLiveGiftMessage(event);
+    showLiveGiftCelebration(event);
   });
 
   socket.off('live_gift_totals');
@@ -3049,7 +3083,7 @@ export async function startBroadcasting(title, category, visibility = 'public', 
   try {
     const res = await apiRequest('/live/start', {
       method: 'POST',
-      body: JSON.stringify({ title, category, visibility, audience_ids: audienceIds })
+      body: JSON.stringify({ title, category, visibility, audience_ids: audienceIds, live_protocol: 2 })
     });
 
     const sessionId = String(res.session.id || '');

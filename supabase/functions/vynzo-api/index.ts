@@ -3007,6 +3007,9 @@ async function handleLive(request: Request, viewerId: string | undefined, header
 
   if (route === '/live/start' && method === 'POST' && viewerId) {
     const body = await request.json()
+    if (body?.live_protocol !== 2) {
+      return jsonResponse(426, { error: 'Please update Vynzo before starting a livestream.' }, headers)
+    }
     const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 100) : ''
     const category = typeof body?.category === 'string' && body.category.trim()
       ? body.category.trim().slice(0, 100)

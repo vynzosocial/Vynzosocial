@@ -3,14 +3,13 @@
 import { supabase } from './supabase-client.js';
 import { apiRequest } from './api.js?v=sb6';
 import { createOfflineSocket } from './config.js?v=sb4';
-import { LIVE_DAILY_FREE_POINTS, getLiveGiftById, pointsToLevel } from './live-gifts.js?v=1';
+import { LIVE_DAILY_FREE_POINTS, getLiveGiftById, pointsToLevel } from './live-gifts.js?v=2';
 
 const MAX_LIVE_GUESTS = 11;
 const LAYOUTS = ['full', 'two', 'four', 'six', 'host-left', 'top-two', 'host-overlay'];
 const CALL_RING_MS = 45000;
 const HOST_GRACE_MS = 30000;
 const LIVE_GIFT_WALLET_STORAGE_KEY = 'vynzo_live_gift_wallets_v1';
-const LIVE_GIFT_GUEST_ID_KEY = 'vynzo_live_gift_guest_id_v1';
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 const currentUser = () => {
@@ -24,81 +23,26 @@ const normalizeLevel = level => {
   return parsed > 0 ? parsed : null;
 };
 
-const todayKey = () => new Date().toISOString().slice(0, 10);
-
 function readGiftWalletStore() {
+  const raw = localStorage.getItem(LIVE_GIFT_WALLET_STORAGE_KEY);
+  if (!raw) return {};
+  let parsed;
   try {
-    const raw = localStorage.getItem(LIVE_GIFT_WALLET_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('The saved gift balance could not be read. Contact support before migrating it.', { cause: error });
   }
-}
-
-function writeGiftWalletStore(store) {
-  localStorage.setItem(LIVE_GIFT_WALLET_STORAGE_KEY, JSON.stringify(store));
-}
-
-function getGuestGiftId() {
-  let guestId = localStorage.getItem(LIVE_GIFT_GUEST_ID_KEY);
-  if (!guestId) {
-    guestId = uid();
-    localStorage.setItem(LIVE_GIFT_GUEST_ID_KEY, guestId);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('The saved gift balance is invalid. Contact support before migrating it.');
   }
-  return guestId;
+  return parsed;
 }
 
-function giftWalletOwnerKey() {
-  const me = currentUser();
-  return me.id ? `user:${me.id}` : `guest:${getGuestGiftId()}`;
-}
-
-function loadGiftWallet() {
-  const store = readGiftWalletStore();
-  const key = giftWalletOwnerKey();
-  const row = store[key] || {};
-  const balance = Number.isFinite(row.balance) ? Math.max(0, Math.floor(row.balance)) : 0;
-  const spent = Number.isFinite(row.spent) ? Math.max(0, Math.floor(row.spent)) : 0;
-  const received = Number.isFinite(row.received) ? Math.max(0, Math.floor(row.received)) : 0;
-  const lastDailyCreditDate = typeof row.lastDailyCreditDate === 'string' ? row.lastDailyCreditDate : null;
-  return { key, balance, spent, received, lastDailyCreditDate };
-}
-
-function saveGiftWallet(wallet) {
-  const store = readGiftWalletStore();
-  store[wallet.key] = {
-    balance: Math.max(0, Math.floor(wallet.balance || 0)),
-    spent: Math.max(0, Math.floor(wallet.spent || 0)),
-    received: Math.max(0, Math.floor(wallet.received || 0)),
-    lastDailyCreditDate: wallet.lastDailyCreditDate || null
-  };
-  writeGiftWalletStore(store);
-  return store[wallet.key];
-}
-
-function ensureDailyGiftCredit() {
-  const wallet = loadGiftWallet();
-  const day = todayKey();
-  if (wallet.lastDailyCreditDate !== day) {
-    wallet.balance += LIVE_DAILY_FREE_POINTS;
-    wallet.lastDailyCreditDate = day;
-    saveGiftWallet(wallet);
-  }
-  return wallet;
-}
-
-function creditGiftReceiver(receiverUserId, points) {
-  if (!receiverUserId || !Number.isFinite(points) || points <= 0) return;
-  const store = readGiftWalletStore();
-  const key = `user:${receiverUserId}`;
-  const row = store[key] && typeof store[key] === 'object' ? store[key] : {};
-  row.balance = Math.max(0, Math.floor(Number(row.balance) || 0)) + points;
-  row.received = Math.max(0, Math.floor(Number(row.received) || 0)) + points;
-  row.spent = Math.max(0, Math.floor(Number(row.spent) || 0));
-  row.lastDailyCreditDate = typeof row.lastDailyCreditDate === 'string' ? row.lastDailyCreditDate : null;
-  store[key] = row;
-  writeGiftWalletStore(store);
+async function loadSharedGiftWallet(userId) {
+  const legacy = readGiftWalletStore()[`user:${userId}`] || null;
+  const { data, error } = await supabase.rpc('live_gift_wallet', { p_legacy: legacy });
+  if (error) throw new Error(error.message || 'Unable to load gift balance.');
+  return data;
 }
 
 // Private channels are authorised by RLS, so the socket must carry the user's JWT before joining.
@@ -504,20 +448,11 @@ export function createRealtimeSocket(options = {}) {
     };
   };
 
-  const sendGiftTotals = to => {
-    if (!room?.isHost) return;
-    const result = sendRoom('live_gift_totals', Array.from(room.giftTotals.values()), to);
-    result?.then(status => {
-      if (status !== 'ok') console.error('Unable to share live gift totals:', status);
-    }).catch(error => console.error('Unable to share live gift totals:', error));
-  };
-
-  const requestGiftTotals = () => {
-    const host = hostSocketId();
-    if (!host) return;
-    sendRoom('live_gift_totals_request', {}, host)?.then(status => {
-      if (status !== 'ok') console.error('Unable to request live gift totals:', status);
-    }).catch(error => console.error('Unable to request live gift totals:', error));
+  const refreshGiftTotals = async activeRoom => {
+    const revision = ++activeRoom.giftTotalsRevision;
+    const { data, error } = await supabase.rpc('live_gift_totals', { p_session_id: activeRoom.sessionId });
+    if (error) throw new Error(error.message || 'Unable to load gift totals.');
+    if (room === activeRoom && revision === activeRoom.giftTotalsRevision) dispatch('live_gift_totals', data);
   };
 
   const applyGiftToRanking = payload => {
@@ -582,6 +517,14 @@ export function createRealtimeSocket(options = {}) {
     if (event === 'cmd_guest_request') {
       if (!room.isHost) return;
       if (!from || data.socketId !== from || !room.channel.presenceState()[from]) return;
+      const approved = room.guests.get(from);
+      if (approved && typeof data.requestId === 'string' && data.requestId && approved.requestId === data.requestId) {
+        sendRoom('live_guest_approved', { info: approved, requestId: data.requestId }, from)
+          .then(result => {
+            if (result !== 'ok') console.error('Unable to resend guest approval:', result);
+          }).catch(error => console.error('Unable to resend guest approval:', error));
+        return;
+      }
       const guestUserId = room.channel.presenceState()[from]?.[0]?.userId;
       if (guestUserId && (
         [...room.guests.values()].some(guest => guest.userId === guestUserId)
@@ -611,7 +554,8 @@ export function createRealtimeSocket(options = {}) {
     if (['live_guest_request_received', 'live_guest_approved', 'live_guest_denied'].includes(event)) {
       if (room.isHost || from !== hostSocketId() || payload.to !== socket.id) return;
       if (event === 'live_guest_request_received' && data?.requestId !== room.guestRequestId) return;
-      stopGuestRequestRetry();
+      if (event === 'live_guest_approved' && data?.requestId && data.requestId !== room.guestRequestId) return;
+      if (event !== 'live_guest_request_received') stopGuestRequestRetry();
       if (event !== 'live_guest_request_received') dispatch(event, data);
       return;
     }
@@ -660,56 +604,44 @@ export function createRealtimeSocket(options = {}) {
       });
       return;
     }
-    if (event === 'live_gift_totals_request') {
-      if (!room.isHost || payload.to !== socket.id || !room.channel.presenceState()[from]) return;
-      sendGiftTotals(from);
-      return;
-    }
-    if (event === 'live_gift_totals') {
-      if (!from || from !== hostSocketId() || !Array.isArray(data)) return;
-      dispatch('live_gift_totals', data);
-      return;
-    }
     if (event === 'live_gift_sent') {
       if (!room.channel.presenceState()[from]) return;
+      const activeRoom = room;
       const senderMeta = room.channel.presenceState()[from]?.[0] || {};
-      const senderUserId = senderMeta.userId || null;
-      const senderName = senderMeta.name || data?.senderName || 'Guest';
-      const gift = getLiveGiftById(data?.giftId);
-      if (!gift) return;
-      const receiverSocketId = data?.receiverSocketId;
-      const receiverMeta = receiverSocketId ? room.channel.presenceState()[receiverSocketId]?.[0] : null;
-      const receiverName = receiverMeta?.name || data?.receiverName || 'Viewer';
-      const payloadData = {
-        giftId: gift.id,
-        giftName: gift.name,
-        points: gift.points,
-        animated: gift.animated,
-        created_at: data?.created_at || new Date().toISOString(),
-        senderSocketId: from,
-        senderUserId,
-        senderName,
-        senderPlatform: senderMeta.platform,
-        receiverSocketId,
-        receiverUserId: receiverMeta?.userId || data?.receiverUserId || null,
-        receiverName,
-        receiverPlatform: receiverMeta?.platform || null
-      };
-      applyGiftToRanking(payloadData);
-      if (room.isHost && receiverSocketId) {
-        const key = payloadData.receiverUserId || receiverSocketId;
-        const previous = room.giftTotals.get(key);
-        room.giftTotals.set(key, {
-          userId: payloadData.receiverUserId,
-          socketId: receiverSocketId,
-          points: (previous?.points || 0) + gift.points
-        });
-        dispatch('live_gift_totals', Array.from(room.giftTotals.values()));
-        sendGiftTotals();
-      }
-      if (payloadData.receiverUserId) creditGiftReceiver(payloadData.receiverUserId, gift.points);
-      dispatch('live_gift_sent', payloadData);
-      dispatch('live_gift_rankings', giftSnapshot());
+      if (!data?.id || activeRoom.seenGifts.has(data.id)) return;
+      const validationKey = `${data.id}:${senderMeta.userId}`;
+      if (activeRoom.giftValidations.has(validationKey)) return;
+      activeRoom.giftValidations.add(validationKey);
+      supabase.rpc('live_gift_event', { p_session_id: activeRoom.sessionId, p_id: data.id })
+        .then(({ data: giftEvent, error }) => {
+          if (error) throw new Error(error.message || 'Unable to verify gift.');
+          if (room !== activeRoom || giftEvent.senderUserId !== senderMeta.userId
+            || activeRoom.seenGifts.has(data.id)) return;
+          const gift = getLiveGiftById(giftEvent.giftId);
+          if (!gift || gift.points !== giftEvent.points) throw new Error('Gift details do not match the catalog.');
+          activeRoom.seenGifts.add(data.id);
+          const receiverSocketId = data.receiverSocketId;
+          const receiverMeta = receiverSocketId ? activeRoom.channel.presenceState()[receiverSocketId]?.[0] : null;
+          const payloadData = {
+            giftId: gift.id, giftName: gift.name, points: gift.points, animated: gift.animated,
+            created_at: giftEvent.created_at, senderSocketId: from,
+            senderUserId: giftEvent.senderUserId, senderName: senderMeta.name || 'Guest',
+            senderPlatform: senderMeta.platform, receiverSocketId,
+            receiverUserId: giftEvent.receiverUserId,
+            receiverName: receiverMeta?.userId === giftEvent.receiverUserId ? receiverMeta.name : (data.receiverName || 'Viewer'),
+            receiverPlatform: receiverMeta?.platform || null
+          };
+          applyGiftToRanking(payloadData);
+          dispatch('live_gift_sent', payloadData);
+          dispatch('live_gift_rankings', giftSnapshot());
+          refreshGiftTotals(activeRoom).catch(error => {
+            console.error('Unable to refresh gift totals:', error);
+            dispatch('live_chat_error', { error: 'Unable to refresh gift totals. Please reconnect.' });
+          });
+        }).catch(error => {
+          console.error('Unable to display live gift:', error);
+          dispatch('live_chat_error', { error: 'Unable to verify a live gift. Please reconnect.' });
+        }).finally(() => activeRoom.giftValidations.delete(validationKey));
       return;
     }
     if (event === 'cmd_guest_leave') {
@@ -757,7 +689,6 @@ export function createRealtimeSocket(options = {}) {
       sendRoom('live_layout', { layout: room.layout, hostSocketId: socket.id, hostPlatform: clientPlatform() }, key);
       room.guests.forEach(info => sendRoom('live_stage_guest_info', info, key));
       sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS }, key);
-      sendGiftTotals(key);
       reportViewerCount();
     }
   }
@@ -836,7 +767,12 @@ export function createRealtimeSocket(options = {}) {
       return ack({ ok: false, error: err.message || 'Unable to load this livestream.' });
     }
     const me = currentUser();
-    const wallet = ensureDailyGiftCredit();
+    let wallet;
+    try {
+      wallet = await loadSharedGiftWallet(me.id);
+    } catch (error) {
+      return ack({ ok: false, error: error.message || 'Unable to load gift balance.' });
+    }
     let isHost = false;
     if (stream) {
       isHost = String(me.id || '') !== '' && String(me.id) === String(stream.host_id || '');
@@ -847,7 +783,7 @@ export function createRealtimeSocket(options = {}) {
       return ack({ ok: false, error: 'This livestream is no longer active.' });
     }
     const joinOrder = Date.now() * 1000 + Math.floor(Math.random() * 1000);
-    const channel = supabase.channel(`live:${sessionId}`, {
+    const channel = supabase.channel(`live-v2:${sessionId}`, {
       config: { broadcast: { self: true }, presence: { key: socket.id }, private: true }
     });
     const next = {
@@ -869,7 +805,9 @@ export function createRealtimeSocket(options = {}) {
       hostTimer: null,
       heartbeat: null,
       gifts: emptyRanking(),
-      giftTotals: new Map()
+      seenGifts: new Set(),
+      giftValidations: new Set(),
+      giftTotalsRevision: 0
     };
     room = next;
 
@@ -911,7 +849,10 @@ export function createRealtimeSocket(options = {}) {
             disconnected = false;
             dispatch('live_room_reconnected', { sessionId });
             if (isHost) reportViewerCount();
-            else requestGiftTotals();
+            refreshGiftTotals(next).catch(error => {
+              console.error('Unable to restore gift totals:', error);
+              dispatch('live_chat_error', { error: 'Unable to restore gift totals. Please reconnect.' });
+            });
           }).catch(error => {
             console.error('Unable to restore live presence:', error);
             if (room === next && generation === connectionGeneration) {
@@ -963,10 +904,15 @@ export function createRealtimeSocket(options = {}) {
       received: wallet.received,
       level: pointsToLevel(wallet.spent),
       dailyCredit: LIVE_DAILY_FREE_POINTS,
-      dailyCreditDate: wallet.lastDailyCreditDate
+      dailyCreditDate: wallet.dailyCreditDate
     });
     dispatch('live_gift_rankings', giftSnapshot());
-    if (!isHost) requestGiftTotals();
+    try {
+      await refreshGiftTotals(next);
+    } catch (error) {
+      await leaveRoom({ notifyEnded: false });
+      return ack({ ok: false, error: error.message || 'Unable to load gift totals.' });
+    }
     dispatch('live_viewers_changed');
     ack({ ok: true, messages: [], layout: next.layout, hostSocketId: hostSocketId(), hostPlatform: hostPlatform() });
   };
@@ -1038,32 +984,69 @@ export function createRealtimeSocket(options = {}) {
       return ack({ ok: false, error: "You can't send gifts to yourself." });
     }
 
-    const wallet = ensureDailyGiftCredit();
-    if (wallet.balance < gift.points) {
-      return ack({ ok: false, error: `Not enough points. You need ${gift.points} points.` });
+    if (!receiverMeta.userId) return ack({ ok: false, error: 'The recipient must be signed in to receive gifts.' });
+    const activeRoom = room;
+    const pendingKey = `vynzo_live_gift_pending:${me.id}:${sessionId}`;
+    const pendingRaw = localStorage.getItem(pendingKey);
+    let pending = pendingRaw ? JSON.parse(pendingRaw) : null;
+    if (pending && (pending.receiverUserId !== receiverMeta.userId || pending.giftId !== giftId)) {
+      return ack({ ok: false, error: 'Retry the previous gift first; its delivery could not be confirmed.' });
     }
-
-    wallet.balance -= gift.points;
-    wallet.spent += gift.points;
-    saveGiftWallet(wallet);
+    if (!pending) {
+      if (!crypto.randomUUID) return ack({ ok: false, error: 'This browser cannot safely send gifts.' });
+      pending = { id: crypto.randomUUID(), receiverUserId: receiverMeta.userId, giftId };
+    }
+    const wasUncertain = pending.uncertain === true;
+    pending.uncertain = true;
+    localStorage.setItem(pendingKey, JSON.stringify(pending));
+    let response;
+    try {
+      response = await supabase.rpc('send_live_gift', {
+        p_id: pending.id, p_session_id: sessionId, p_receiver_id: pending.receiverUserId, p_gift_id: giftId
+      });
+    } catch (error) {
+      console.error('Unable to confirm gift delivery:', error);
+      return ack({ ok: false, error: 'Gift delivery could not be confirmed. Retry the same gift.' });
+    }
+    const { data: wallet, error } = response;
+    if (error) {
+      if (!wasUncertain && (error.code === 'P0001' || error.code === '23503' || error.code === '23514')) {
+        localStorage.removeItem(pendingKey);
+        return ack({ ok: false, error: error.message || 'Unable to send gift.' });
+      }
+      if (wasUncertain && error.message === 'Livestream unavailable') {
+        return ack({ ok: false, error: 'Gift delivery could not be confirmed because the stream ended. Contact support before sending again.' });
+      }
+      return ack({ ok: false, error: 'Gift delivery could not be confirmed. Retry the same gift.' });
+    }
+    if (!wallet || !Number.isSafeInteger(wallet.balance) || !Number.isSafeInteger(wallet.spent)
+      || !Number.isSafeInteger(wallet.received)) {
+      return ack({ ok: false, error: 'Gift delivery could not be confirmed. Retry the same gift.' });
+    }
+    localStorage.removeItem(pendingKey);
+    const level = pointsToLevel(wallet.spent);
+    dispatch('live_gift_wallet', {
+      balance: wallet.balance, spent: wallet.spent, received: wallet.received,
+      level, dailyCredit: LIVE_DAILY_FREE_POINTS, dailyCreditDate: wallet.dailyCreditDate
+    });
+    if (room !== activeRoom) {
+      return ack({ ok: true, balance: wallet.balance, level });
+    }
 
     const payload = {
-      giftId: gift.id,
+      id: pending.id,
       receiverSocketId,
-      receiverUserId: receiverMeta.userId || null,
-      receiverName: receiverMeta.name || 'Viewer',
-      created_at: new Date().toISOString()
+      receiverName: receiverMeta.name || 'Viewer'
     };
 
-    const result = await sendRoom('live_gift_sent', payload);
-    if (result !== 'ok') {
-      wallet.balance += gift.points;
-      wallet.spent = Math.max(0, wallet.spent - gift.points);
-      saveGiftWallet(wallet);
-      return ack({ ok: false, error: 'Unable to send gift right now. Please try again.' });
+    try {
+      const result = await sendRoom('live_gift_sent', payload);
+      if (result !== 'ok') throw new Error(String(result));
+    } catch (error) {
+      console.error('Unable to broadcast sent gift:', error);
+      return ack({ ok: false, error: 'The gift was sent, but its live notification failed. Do not send it again.' });
     }
 
-    const level = pointsToLevel(wallet.spent);
     const currentPresence = room.channel.presenceState()[socket.id]?.[0] || {};
     room.channel.track({
       userId: currentPresence.userId ?? me.id,
@@ -1075,14 +1058,6 @@ export function createRealtimeSocket(options = {}) {
       liveLevel: level
     }).catch(() => {});
 
-    dispatch('live_gift_wallet', {
-      balance: wallet.balance,
-      spent: wallet.spent,
-      received: wallet.received,
-      level,
-      dailyCredit: LIVE_DAILY_FREE_POINTS,
-      dailyCreditDate: wallet.lastDailyCreditDate
-    });
     ack({ ok: true, balance: wallet.balance, level });
   };
 
@@ -1180,10 +1155,13 @@ export function createRealtimeSocket(options = {}) {
       sendRoom('live_guest_denied', { reason: `The stage is full (${MAX_LIVE_GUESTS} guests maximum).` }, socketId);
       return;
     }
-    const info = { socketId, userId: request.userId, name: request.name, avatar_url: request.avatar_url || null, platform: request.platform };
+    const info = { socketId, userId: request.userId, name: request.name, avatar_url: request.avatar_url || null, platform: request.platform, requestId: request.requestId };
     room.guests.set(socketId, info);
     sendRoom('live_guest_count', { count: room.guests.size, max: MAX_LIVE_GUESTS });
-    sendRoom('live_guest_approved', {}, socketId);
+    sendRoom('live_guest_approved', { info, requestId: request.requestId }, socketId)
+      .then(result => {
+        if (result !== 'ok') console.error('Unable to deliver guest approval:', result);
+      }).catch(error => console.error('Unable to deliver guest approval:', error));
     sendRoom('live_stage_guest_info', info);
     sendRoom('live_guest_joined', { socketId, name: request.name });
     dispatch('live_stage_guest', { socketId, name: request.name });
